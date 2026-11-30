@@ -31,6 +31,21 @@ class MysqlNativeResult {
   );
 }
 
+/// The result of [MysqlNativePoolRows.queryRows] and
+/// [MysqlNativePoolRows.streamRows]. It is a [MysqlNativeResult], but
+/// each of its [rows] is a [MysqlNativeRow], not a plain map.
+final class MysqlNativeRows extends MysqlNativeResult {
+  MysqlNativeRows._(
+    super.columns,
+    List<MysqlNativeRow> super.rows,
+    super.affectedRows,
+    super.insertId,
+  );
+
+  @override
+  List<MysqlNativeRow> get rows => super.rows as List<MysqlNativeRow>;
+}
+
 /// A pool of MySQL or MariaDB connections, owned by Rust. The Rust client
 /// runs on the thread of each isolate. Each connection keeps a cache of
 /// prepared statements.
@@ -278,19 +293,29 @@ class MysqlNativePool {
     int transaction = 0,
     int chunkSize = 1000,
     MysqlCancelToken? cancelToken,
-  }) {
+  }) => _stream(sql, parameters, transaction, chunkSize, cancelToken, false);
+
+  Stream<R> _stream<R extends MysqlNativeResult>(
+    String sql,
+    Object? parameters,
+    int transaction,
+    int chunkSize,
+    MysqlCancelToken? cancelToken,
+    bool fast,
+  ) {
     if (chunkSize < 1) {
       throw ArgumentError.value(chunkSize, 'chunkSize', 'must be 1 or more');
     }
     List<Object?> params;
     (sql, params) = _params(sql, parameters);
-    return _Link.instance.stream(
+    return _Link.instance.stream<R>(
       handle,
       transaction,
       sql,
       params,
       chunkSize,
       cancelToken,
+      fast,
     );
   }
 
@@ -316,16 +341,25 @@ class MysqlNativePool {
   /// closed by the isolate that opened it.
   void close() => doxMysqlClose(handle);
 
-  Future<MysqlNativeResult> _send(
+  Future<R> _send<R extends MysqlNativeResult>(
     int op,
     String sql,
     Object? parameters,
     int transaction, [
     MysqlCancelToken? token,
+    bool fast = false,
   ]) {
     List<Object?> params;
     (sql, params) = _params(sql, parameters);
-    return _Link.instance.send(handle, transaction, op, sql, params, token);
+    return _Link.instance.send<R>(
+      handle,
+      transaction,
+      op,
+      sql,
+      params,
+      token,
+      fast,
+    );
   }
 
   static (String, List<Object?>) _params(String sql, Object? parameters) {
@@ -378,6 +412,35 @@ const int _tDate = 5;
 const int _tBool = 6;
 const int _tJson = 7;
 const int _tLongText = 8;
+
+/// The faster rows of a [MysqlNativePool]: `queryRows` and `streamRows`.
+///
+/// They are in an extension, so a class that implements [MysqlNativePool]
+/// needs no new member. They do not call [MysqlNativePool.query] or
+/// [MysqlNativePool.stream], so they do not see an override of these in a
+/// subclass. They work only on a pool that this package made.
+extension MysqlNativePoolRows on MysqlNativePool {
+  /// Like [MysqlNativePool.query], but each row is a [MysqlNativeRow]: faster
+  /// to make and smaller than a plain map. Code that reads each row once
+  /// (like an ORM that makes a model of it) uses this. See [MysqlNativeRow]
+  /// for what such a row can not do.
+  Future<MysqlNativeRows> queryRows(
+    String sql, {
+    Object? parameters,
+    int transaction = 0,
+    MysqlCancelToken? cancelToken,
+  }) => _send(_opQuery, sql, parameters, transaction, cancelToken, true);
+
+  /// Like [MysqlNativePool.stream], but each row is a [MysqlNativeRow], as in
+  /// [queryRows].
+  Stream<MysqlNativeRows> streamRows(
+    String sql, {
+    Object? parameters,
+    int transaction = 0,
+    int chunkSize = 1000,
+    MysqlCancelToken? cancelToken,
+  }) => _stream(sql, parameters, transaction, chunkSize, cancelToken, true);
+}
 
 /// An error from the pool.
 ///
@@ -514,37 +577,40 @@ class _Link {
   int _len = 0;
   bool _flushQueued = false;
 
-  Future<MysqlNativeResult> send(
+  /// [fast]: the result is a [MysqlNativeRows], so [R] must be that type.
+  Future<R> send<R extends MysqlNativeResult>(
     int pool,
     int tx,
     int op,
     String sql,
     List<Object?> params, [
     MysqlCancelToken? token,
+    bool fast = false,
   ]) {
     if (token != null && token.isCancelled) {
-      return Future<MysqlNativeResult>.error(MysqlQueryCancelledException());
+      return Future<R>.error(MysqlQueryCancelledException());
     }
-    _Pending pending = _Pending(sql, pool, tx, token)
-      ..completer = Completer<MysqlNativeResult>();
+    Completer<R> completer = Completer<R>();
+    _Pending pending = _Pending(sql, pool, tx, token, fast)
+      ..completer = completer;
     _start(pending, op, params);
-    return pending.completer!.future;
+    return completer.future;
   }
 
   /// Rows in chunks. The request goes when the stream is listened to.
-  Stream<MysqlNativeResult> stream(
+  Stream<R> stream<R extends MysqlNativeResult>(
     int pool,
     int tx,
     String sql,
     List<Object?> params,
     int chunkSize,
     MysqlCancelToken? token,
+    bool fast,
   ) {
-    _Pending pending = _Pending(sql, pool, tx, token);
+    _Pending pending = _Pending(sql, pool, tx, token, fast);
     // sync: a listener that pauses in its handler (eg. `await for`) is
     // paused right after the add, so no more chunks are asked for
-    StreamController<MysqlNativeResult> controller =
-        StreamController<MysqlNativeResult>(sync: true);
+    StreamController<R> controller = StreamController<R>(sync: true);
     pending.controller = controller;
     controller.onListen = () {
       if (token != null && token.isCancelled) {
@@ -790,7 +856,9 @@ class _Link {
     if (controller == null) {
       _done(id);
       if (status == 0) {
-        pending.completer!.complete(_rows(b, d, body, pending.sql));
+        pending.completer!.complete(
+          _rows(b, d, body, pending.sql, pending.fast),
+        );
       } else {
         pending.completer!.completeError(_error(b, d, body, len));
       }
@@ -803,7 +871,7 @@ class _Link {
         ..close();
       return;
     }
-    MysqlNativeResult chunk = _rows(b, d, body, pending.sql);
+    MysqlNativeResult chunk = _rows(b, d, body, pending.sql, pending.fast);
     if (status == 2) {
       pending.sent = true;
       controller.add(chunk);
@@ -867,14 +935,23 @@ class _Link {
 
   /// the column names of the last result of each sql, and the bytes they
   /// came in. The same query gives the same columns, so most results skip
-  /// the decode. The rows share its column index.
+  /// the decode. The same name strings also keep their hash code for the
+  /// row maps, and the rows of [MysqlNativeRows] share its column index.
   // ponytail: cleared when full, like the sql caches of the drivers
   static final Map<String, _Columns> _columns = <String, _Columns>{};
 
   /// longest sql text (in characters) that goes in [_columns]
   static const int _maxCachedSql = 4096;
 
-  static MysqlNativeResult _rows(Uint8List b, ByteData d, int p, String sql) {
+  /// [fast]: a [MysqlNativeRows] with a [MysqlNativeRow] for each row, and
+  /// no plain map is made.
+  static MysqlNativeResult _rows(
+    Uint8List b,
+    ByteData d,
+    int p,
+    String sql,
+    bool fast,
+  ) {
     int affected = d.getUint64(p, Endian.little);
     int insertId = d.getUint64(p + 8, Endian.little);
     int ncols = d.getUint32(p + 16, Endian.little);
@@ -907,9 +984,16 @@ class _Link {
     List<String> names = known.names;
     // read once: no cost per row when no name repeats
     List<int> hidden = known.hidden;
-    List<Map<String, dynamic>> rows = <Map<String, dynamic>>[];
+    List<MysqlNativeRow>? fastRows = fast ? <MysqlNativeRow>[] : null;
+    List<Map<String, dynamic>> rows = fastRows ?? <Map<String, dynamic>>[];
     for (int r = 0; r < nrows; r++) {
-      List<Object?> values = List<Object?>.filled(names.length, null);
+      List<Object?>? values;
+      Map<String, dynamic>? row;
+      if (fastRows == null) {
+        rows.add(row = <String, dynamic>{});
+      } else {
+        values = List<Object?>.filled(names.length, null);
+      }
       for (int c = 0; c < ncols; c++) {
         int tag = b[p++];
         dynamic value;
@@ -944,16 +1028,23 @@ class _Link {
             }
             p += len;
         }
-        values[c] = value;
+        if (values == null) {
+          row![names[c]] = value;
+        } else {
+          values[c] = value;
+        }
       }
+      if (values == null) continue;
       if (hidden.isNotEmpty) {
         for (int c in hidden) {
           values[c] = null;
         }
       }
-      rows.add(_Row(known, values));
+      fastRows!.add(MysqlNativeRow._(known, values));
     }
-    return MysqlNativeResult(names, rows, affected, insertId);
+    return fastRows == null
+        ? MysqlNativeResult(names, rows, affected, insertId)
+        : MysqlNativeRows._(names, fastRows, affected, insertId);
   }
 
   /// true when [b] from [start] to [end] has the bytes of [head]
@@ -1068,16 +1159,22 @@ class _Columns {
   }
 }
 
-/// One row: a map of column name to value. All rows of one sql share the
-/// column [_index], so a row holds only a list of its values. Before, each
-/// row was a new `LinkedHashMap` that got each column one by one (and grew
-/// on the way).
+/// One row of [MysqlNativePoolRows.queryRows] and
+/// [MysqlNativePoolRows.streamRows]: a map of column name to value. All
+/// rows of one sql share the column [_index], so a row holds only a list
+/// of its values. A plain row of [MysqlNativePool.query] is a new
+/// `LinkedHashMap` that gets each column one by one (and grows on the
+/// way).
 ///
-/// It is a normal [Map]: a new value for a column changes the row only.
-/// When a key is added or removed, the row first makes its own map, so
-/// the shared index never changes.
-final class _Row extends MapBase<String, dynamic> {
-  _Row(this._columns, this._values);
+/// It acts like a normal [Map]: a new value for a column changes the row
+/// only. When a key is added or removed, the row first makes its own map,
+/// so the shared index never changes.
+///
+/// It is not a `LinkedHashMap`, so Dart can not send it to an isolate of
+/// another isolate group (`Isolate.spawnUri`). `Map.of(row)` gives a plain
+/// map with the same keys and values.
+final class MysqlNativeRow extends MapBase<String, dynamic> {
+  MysqlNativeRow._(this._columns, this._values);
 
   final _Columns _columns;
   Map<String, int> get _index => _columns.index;
@@ -1142,6 +1239,19 @@ final class _Row extends MapBase<String, dynamic> {
   /// a live view, like the keys of a normal map
   @override
   Iterable<String> get keys => _RowKeys(this);
+
+  /// straight over the shared index, with no lookup for each key. So
+  /// `Map.of(row)` is cheap.
+  @override
+  void forEach(void Function(String key, dynamic value) action) {
+    Map<String, dynamic>? own = _own;
+    if (own != null) return own.forEach(action);
+    for (MapEntry<String, int> e in _index.entries) {
+      action(e.key, _values[e.value]);
+      // a key was added or removed, as on a normal map
+      if (_own != null) throw ConcurrentModificationError(this);
+    }
+  }
 
   @override
   int get length => _own?.length ?? _index.length;
@@ -1329,12 +1439,12 @@ final class _QuickNo {
   const _QuickNo();
 }
 
-/// The keys of a [_Row]. Like the keys of a normal map, it is a live
+/// The keys of a [MysqlNativeRow]. Like the keys of a normal map, it is a live
 /// view, and an iterator throws when a key is added or removed.
 final class _RowKeys extends Iterable<String> {
   _RowKeys(this._row);
 
-  final _Row _row;
+  final MysqlNativeRow _row;
 
   @override
   Iterator<String> get iterator {
@@ -1358,7 +1468,7 @@ final class _RowKeys extends Iterable<String> {
 final class _IndexKeys implements Iterator<String> {
   _IndexKeys(this._row, this._keys);
 
-  final _Row _row;
+  final MysqlNativeRow _row;
   final Iterator<String> _keys;
 
   @override
@@ -1372,13 +1482,16 @@ final class _IndexKeys implements Iterator<String> {
 }
 
 class _Pending {
-  _Pending(this.sql, this.pool, this.tx, this.token);
+  _Pending(this.sql, this.pool, this.tx, this.token, this.fast);
 
   /// the sql of the request, to find the columns it had before
   final String sql;
   final int pool;
   final int tx;
   final MysqlCancelToken? token;
+
+  /// the rows are [MysqlNativeRow]s, not plain maps
+  final bool fast;
   int id = 0;
 
   /// a query or execute
@@ -1417,4 +1530,5 @@ String debugText(Uint8List b) => _Link._text(b, 0, b.length);
 
 /// For tests only (not exported by the package): the values that a row of a
 /// result keeps.
-List<Object?> debugRowValues(Map<String, dynamic> row) => (row as _Row)._values;
+List<Object?> debugRowValues(Map<String, dynamic> row) =>
+    (row as MysqlNativeRow)._values;

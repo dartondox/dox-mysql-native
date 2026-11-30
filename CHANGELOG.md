@@ -1,12 +1,17 @@
 ## Unreleased
 
-- Faster query results. A test on Linux with MySQL 8.4 (20 rows with a JSON column for each request) is 36% to 43% faster on 1 core, with and without isolate groups. The API does not change.
-- Faster result rows.
-  - A row is still a `Map<String, dynamic>`, but all rows of a query share one column index. A row keeps only a list of its values. Before, the driver made a new map for each row and added each column to it.
-  - A row acts like a normal map. A new value for a column changes only that row. When you add or remove a key, the row first makes its own map. Thus the other rows do not change.
-  - A row is not a `LinkedHashMap` now, so Dart cannot send it to an isolate of another isolate group (`Isolate.spawnUri`, `CoreFlags.isolateGroups`). Send `Map.of(row)`. In the ORM, `QueryBuilder.table()`, `rawQuery()`, `QueryBuilder.query()` and `toMap(original: true)` can give such rows. Models do not change. As before, a row with a `DateTime` cannot go to another group. `IsolateBus` of the next dox_core release makes the copy for you. A row to an isolate of the same group works as before.
-  - Two columns with the same name give the same row as before. The key has the place of the first column and the value of the last column.
+- Faster query results. The numbers are from a test on Linux with MySQL 8.4 on 1 core (20 rows with a JSON column for each request).
+  - Models of the Dox ORM: approximately 39% to 40% more requests for each second. This needs the next dox_orm release, which reads its models with `queryRows()`.
+  - Plain rows of `query()` and `stream()`: approximately 7% to 8% more requests for each second.
+  - No released method changes, and the class `MysqlNativePool` has no new member. `queryRows()` and `streamRows()` are new, in an extension.
+- New: `queryRows()` and `streamRows()` on a `MysqlNativePool`. They are `query()` and `stream()` with faster rows. They give a `MysqlNativeRows` result, and each row is a `MysqlNativeRow`. The next dox_orm release makes its models from these rows.
+  - They are in the extension `MysqlNativePoolRows`, so a class that implements `MysqlNativePool` needs no new member. They do not call `query()` or `stream()`. Thus they do not see an override of these methods in a subclass of the pool.
+  - A `MysqlNativeRow` is a `Map<String, dynamic>`, but all rows of a query share one column index. A row keeps only a list of its values.
+  - A `MysqlNativeRow` acts like a normal map. A new value for a column changes only that row. When you add or remove a key, the row first makes its own map. Thus the other rows do not change.
+  - A `MysqlNativeRow` is not a `LinkedHashMap`, so Dart cannot send it to an isolate of another isolate group (`Isolate.spawnUri`). `Map.of(row)` gives a plain map.
+  - Two columns with the same name give the same row as a plain map. The key has the place of the first column and the value of the last column.
   - If the key object is the same as in the last lookup, the driver finds the column without a hash or a text compare. An example is a constant key in generated code.
+- `query()` and `stream()` give the same rows as before. Each row is a plain map (a `LinkedHashMap`), so Dart can send it to an isolate of another isolate group. As before, a row with a `DateTime` cannot go to another group.
 - Faster JSON values. A small parser reads simple JSON of 4 KB or less: ASCII text with no escapes, integers, lists, maps, `true`, `false` and `null`. The Dart decoder reads other JSON, as before. The values are the same as before.
 - Faster text values. ASCII text does not go through the UTF-8 decoder.
 - A `Map` or `List` parameter now goes to UTF-8 JSON in one step, with no `String` between.
