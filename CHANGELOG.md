@@ -1,4 +1,4 @@
-## Unreleased
+## 3.2.3
 
 - Faster query results. The numbers are from a test on Linux with MySQL 8.4 on 1 core (20 rows with a JSON column for each request).
   - Models of the Dox ORM: approximately 39% to 40% more requests for each second. This needs the next dox_orm release, which reads its models with `queryRows()`.
