@@ -1,3 +1,15 @@
+## Unreleased
+
+- Faster query results. A test on Linux with MySQL 8.4 (20 rows with a JSON column for each request) is 36% faster on 1 core. The API does not change.
+- Faster result rows.
+  - A row is still a `Map<String, dynamic>`, but all rows of a query share one column index. A row keeps only a list of its values. Before, the driver made a new map for each row and added each column to it.
+  - A row acts like a normal map. A new value for a column changes only that row. When you add or remove a key, the row first makes its own map. Thus the other rows do not change.
+  - Two columns with the same name give the same row as before. The key has the place of the first column and the value of the last column.
+  - If the key object is the same as in the last lookup, the driver finds the column without a hash or a text compare. An example is a constant key in generated code.
+- Faster JSON values. A small parser reads simple JSON of 4 KB or less: ASCII text with no escapes, integers, lists, maps, `true`, `false` and `null`. The Dart decoder reads other JSON, as before. The values are the same as before.
+- Faster text values. ASCII text does not go through the UTF-8 decoder.
+- A `Map` or `List` parameter now goes to UTF-8 JSON in one step, with no `String` between.
+
 ## 3.2.2
 
 - The ready-built Linux libraries do not need `libgcc_s.so.1`. They need only glibc 2.34 or newer, as before. A `FROM scratch` Docker image with the Dart `/runtime/` files does not need a copy of `libgcc_s.so.1` for this package. The release build now links the Linux libraries with `cargo zigbuild`, and CI does a check of each library.
