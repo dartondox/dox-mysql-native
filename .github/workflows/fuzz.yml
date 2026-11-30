@@ -62,7 +62,7 @@ jobs:
         with:
           workspaces: native/fuzz
       # a prebuilt cargo-fuzz, no build from source
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-fuzz
       # new inputs go to a temp folder, the seeds in fuzz/corpus stay as they are
