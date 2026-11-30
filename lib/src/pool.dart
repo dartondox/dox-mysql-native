@@ -905,6 +905,8 @@ class _Link {
       }
     }
     List<String> names = known.names;
+    // read once: no cost per row when no name repeats
+    List<int> hidden = known.hidden;
     List<Map<String, dynamic>> rows = <Map<String, dynamic>>[];
     for (int r = 0; r < nrows; r++) {
       List<Object?> values = List<Object?>.filled(names.length, null);
@@ -944,8 +946,8 @@ class _Link {
         }
         values[c] = value;
       }
-      if (known.hidden.isNotEmpty) {
-        for (int c in known.hidden) {
+      if (hidden.isNotEmpty) {
+        for (int c in hidden) {
           values[c] = null;
         }
       }
