@@ -198,6 +198,14 @@ void main() {
     expect(debugRowValues(row), <Object?>[null, 1]);
   });
 
+  test('clear of a row with its own map: an open iterator sees it', () async {
+    Map<String, dynamic> row = (await rows('SELECT 1 AS a, 2 AS b')).single;
+    row['c'] = 3;
+    Iterator<String> keys = row.keys.iterator..moveNext();
+    row.clear();
+    expect(keys.moveNext, throwsConcurrentModificationError);
+  });
+
   test('a remove of a key that is not there changes nothing', () async {
     Map<String, dynamic> row = (await rows('SELECT 1 AS a, 2 AS b')).single;
     for (String _ in row.keys) {
