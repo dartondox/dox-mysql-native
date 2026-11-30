@@ -2,4 +2,11 @@
 /// default MySQL driver.
 library;
 
-export 'src/pool.dart' hide debugPoisonColumns, debugColumnsCached;
+export 'src/pool.dart'
+    hide
+        debugPoisonColumns,
+        debugColumnsCached,
+        debugJson,
+        debugLongText,
+        debugText,
+        debugRowValues;
