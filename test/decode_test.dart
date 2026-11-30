@@ -68,7 +68,17 @@ void main() {
     }
     docs.addAll(<String>[
       // not valid JSON: it stays text
-      '', ' ', '[1,]', '{"a"}', '01', '[1', 'nul', '"a', '-', '[1] x',
+      '',
+      ' ',
+      '[1,]',
+      '{"a":1,}',
+      '{"a"}',
+      '01',
+      '[1',
+      'nul',
+      '"a',
+      '-',
+      '[1] x',
       // space before JSON: each kind that trimLeft removes
       ' [1]', '\n{"a":1}', '\u000b[1]', '\u00a0[1]', '\ufeff[1]', '\ufeffplain',
       'plain', '42', 'true', 'a\u0000b',

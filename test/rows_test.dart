@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dox_mysql_native/dox_mysql_native.dart';
 import 'package:test/test.dart';
@@ -148,6 +150,68 @@ void main() {
       expect(row.length, 2);
     },
   );
+
+  test('a remove of a key that is not there changes nothing', () async {
+    Map<String, dynamic> row = (await rows('SELECT 1 AS a, 2 AS b')).single;
+    for (String _ in row.keys) {
+      expect(row.remove('zz'), isNull);
+    }
+    expect(row, <String, dynamic>{'a': 1, 'b': 2});
+  });
+
+  // the row may be kept (eg. in a cache) after a big or secret value left it
+  test('a removed value does not stay in memory', () async {
+    for (void Function(Map<String, dynamic>) drop
+        in <void Function(Map<String, dynamic>)>[
+          (Map<String, dynamic> r) => r.remove('b'),
+          (Map<String, dynamic> r) => r.clear(),
+          (Map<String, dynamic> r) {
+            r['z'] = 1;
+            r['b'] = null;
+          },
+        ]) {
+      (Map<String, dynamic>, WeakReference<Object>) made =
+          await Future<(Map<String, dynamic>, WeakReference<Object>)>(() async {
+            Map<String, dynamic> row = (await rows(
+              "SELECT 1 AS a, CAST(REPEAT('x', 100) AS BINARY) AS b",
+            )).single;
+            Object value = row['b'] as Object;
+            drop(row);
+            return (row, WeakReference<Object>(value));
+          });
+      List<Uint8List> fill = <Uint8List>[];
+      for (int i = 0; i < 300 && made.$2.target != null; i++) {
+        fill.add(Uint8List(4 << 20));
+        if (fill.length > 8) fill.clear();
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(made.$2.target, isNull);
+      expect(made.$1.containsKey('b') && made.$1['b'] != null, isFalse);
+    }
+  });
+
+  test('a parameter that does not encode fails only its own query', () async {
+    Future<List<Map<String, dynamic>>> first = rows('SELECT ? AS v', <Object?>[
+      1,
+    ]);
+    Future<List<Map<String, dynamic>>> bad =
+        Future<List<Map<String, dynamic>>>.sync(
+          () => rows('SELECT ? AS v, ? AS w', <Object?>[
+            'x' * 200000,
+            <Object?>[Object()],
+          ]),
+        );
+    Future<void> failed = expectLater(
+      bad,
+      throwsA(isA<JsonUnsupportedObjectError>()),
+    );
+    Future<List<Map<String, dynamic>>> last = rows('SELECT ? AS v', <Object?>[
+      2,
+    ]);
+    await failed;
+    expect((await first).single['v'], 1);
+    expect((await last).single['v'], 2);
+  });
 
   test('the rows list can grow', () async {
     List<Map<String, dynamic>> list = await rows('SELECT 1 AS a');

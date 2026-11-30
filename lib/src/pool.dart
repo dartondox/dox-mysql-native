@@ -1067,7 +1067,7 @@ final class _Row extends MapBase<String, dynamic> {
 
   final _Columns _columns;
   Map<String, int> get _index => _columns.index;
-  final List<Object?> _values;
+  List<Object?> _values;
 
   /// the row after a key was added or removed. Then it has all keys.
   Map<String, dynamic>? _own;
@@ -1079,6 +1079,8 @@ final class _Row extends MapBase<String, dynamic> {
     for (MapEntry<String, int> e in _index.entries) {
       own[e.key] = _values[e.value];
     }
+    // the map has the values now: a removed one must not stay in memory
+    _values = const <Object?>[];
     return _own = own;
   }
 
@@ -1106,13 +1108,18 @@ final class _Row extends MapBase<String, dynamic> {
   }
 
   @override
-  dynamic remove(Object? key) => _ownMap().remove(key);
+  dynamic remove(Object? key) {
+    // not a column: no change, so an open iterator goes on
+    if (_own == null && !_index.containsKey(key)) return null;
+    return _ownMap().remove(key);
+  }
 
   @override
   void clear() {
     Map<String, dynamic>? own = _own;
     if (own == null) {
       _own = <String, dynamic>{};
+      _values = const <Object?>[];
     } else {
       own.clear(); // so its open iterators see the change
     }
