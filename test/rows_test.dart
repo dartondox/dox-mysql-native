@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dox_mysql_native/dox_mysql_native.dart';
@@ -151,6 +152,45 @@ void main() {
     },
   );
 
+  // a Dart rule: only core types can go to another isolate group. A row in
+  // the same group works, a row to another group needs a copy.
+  for (bool groups in <bool>[true, false]) {
+    test('a row to an isolate, other group: $groups', () async {
+      ReceivePort hello = ReceivePort();
+      ReceivePort got = ReceivePort();
+      addTearDown(hello.close);
+      addTearDown(got.close);
+      if (groups) {
+        await Isolate.spawnUri(
+          Uri.dataFromString(
+            "import 'dart:isolate';"
+            'void main(List<String> a, SendPort out) {'
+            ' ReceivePort port = ReceivePort(); out.send(port.sendPort);'
+            ' port.listen((dynamic m) {'
+            ' (m[0] as SendPort).send(m[1]); port.close(); }); }',
+            mimeType: 'application/dart',
+          ),
+          <String>[],
+          hello.sendPort,
+        );
+      } else {
+        await Isolate.spawn(_echo, hello.sendPort);
+      }
+      SendPort worker = await hello.first as SendPort;
+      Map<String, dynamic> row = (await rows('SELECT 1 AS a, 2 AS b')).single;
+      if (groups) {
+        expect(
+          () => worker.send(<Object>[got.sendPort, row]),
+          throwsArgumentError,
+        );
+        worker.send(<Object>[got.sendPort, Map<String, dynamic>.of(row)]);
+      } else {
+        worker.send(<Object>[got.sendPort, row]);
+      }
+      expect(await got.first, <String, dynamic>{'a': 1, 'b': 2});
+    });
+  }
+
   test('a remove of a key that is not there changes nothing', () async {
     Map<String, dynamic> row = (await rows('SELECT 1 AS a, 2 AS b')).single;
     for (String _ in row.keys) {
@@ -251,5 +291,16 @@ void main() {
     Map<String, dynamic> row = (await rows('SELECT * FROM mn_rows')).single;
     expect(row, <String, dynamic>{'j': map, 'k': big, 'n': 7});
     await pool.execute('DROP TABLE mn_rows');
+  });
+}
+
+/// sends one message back to the port in it
+void _echo(SendPort out) {
+  ReceivePort port = ReceivePort();
+  out.send(port.sendPort);
+  port.listen((dynamic m) {
+    List<Object?> message = m as List<Object?>;
+    (message[0] as SendPort).send(message[1]);
+    port.close();
   });
 }
