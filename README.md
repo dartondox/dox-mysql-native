@@ -62,6 +62,21 @@ void main() async {
 }
 ```
 
+### Faster rows
+
+`queryRows` and `streamRows` are `query` and `stream` with faster rows. Use them when your code reads each row one time, for example to make an object from it. The Dox ORM makes its models with them. They are extension methods, and they do not call `query` or `stream`.
+
+```dart
+MysqlNativeRows result = await pool.queryRows('SELECT id, name FROM users');
+for (MysqlNativeRow row in result.rows) {
+  print(row['name']);
+}
+```
+
+- A `MysqlNativeRow` is a `Map<String, dynamic>`. All rows of a query share one column index, so a row is faster to make and smaller than a plain map.
+- It acts like a normal map. You can change it, and the other rows do not change.
+- It is not a `LinkedHashMap`, so Dart cannot send it to an isolate of another isolate group (`Isolate.spawnUri`). `Map.of(row)` gives a plain map. The rows of `query` and `stream` are plain maps.
+
 ### Pool settings
 
 All are optional. The defaults keep the old behavior.
