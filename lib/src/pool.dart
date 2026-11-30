@@ -944,6 +944,11 @@ class _Link {
         }
         values[c] = value;
       }
+      if (known.hidden.isNotEmpty) {
+        for (int c in known.hidden) {
+          values[c] = null;
+        }
+      }
       rows.add(_Row(known, values));
     }
     return MysqlNativeResult(names, rows, affected, insertId);
@@ -1032,6 +1037,13 @@ class _Columns {
     }
     return index;
   }
+
+  /// the places that a later column with the same name hides. No key
+  /// finds them, so a row keeps no value there.
+  late final List<int> hidden = <int>[
+    for (int c = 0; c < names.length; c++)
+      if (index[names[c]] != c) c,
+  ];
 
   /// per place: the last key object that found it. Code reads a row
   /// with the same constant keys each time (like a generated
@@ -1400,3 +1412,7 @@ Object? debugLongText(Uint8List b) => _Link._maybeJson(b, 0, b.length);
 
 /// For tests only (not exported by the package): reads [b] like a text cell.
 String debugText(Uint8List b) => _Link._text(b, 0, b.length);
+
+/// For tests only (not exported by the package): the values that a row of a
+/// result keeps.
+List<Object?> debugRowValues(Map<String, dynamic> row) => (row as _Row)._values;

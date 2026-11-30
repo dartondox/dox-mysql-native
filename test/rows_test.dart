@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dox_mysql_native/dox_mysql_native.dart';
+import 'package:dox_mysql_native/src/pool.dart' show debugRowValues;
 import 'package:test/test.dart';
 
 late MysqlNativePool pool;
@@ -191,6 +192,12 @@ void main() {
     });
   }
 
+  test('a row keeps no value of a column that a later one hides', () async {
+    Map<String, dynamic> row = (await rows("SELECT 'big' AS a, 1 AS a")).single;
+    expect(row, <String, dynamic>{'a': 1});
+    expect(debugRowValues(row), <Object?>[null, 1]);
+  });
+
   test('a remove of a key that is not there changes nothing', () async {
     Map<String, dynamic> row = (await rows('SELECT 1 AS a, 2 AS b')).single;
     for (String _ in row.keys) {
@@ -219,12 +226,7 @@ void main() {
             drop(row);
             return (row, WeakReference<Object>(value));
           });
-      List<Uint8List> fill = <Uint8List>[];
-      for (int i = 0; i < 300 && made.$2.target != null; i++) {
-        fill.add(Uint8List(4 << 20));
-        if (fill.length > 8) fill.clear();
-        await Future<void>.delayed(const Duration(milliseconds: 2));
-      }
+      await _collect(made.$2);
       expect(made.$2.target, isNull);
       expect(made.$1.containsKey('b') && made.$1['b'] != null, isFalse);
     }
@@ -292,6 +294,16 @@ void main() {
     expect(row, <String, dynamic>{'j': map, 'k': big, 'n': 7});
     await pool.execute('DROP TABLE mn_rows');
   });
+}
+
+/// waits until the GC took the target of [ref], for some time at most
+Future<void> _collect(WeakReference<Object> ref) async {
+  List<Uint8List> fill = <Uint8List>[];
+  for (int i = 0; i < 300 && ref.target != null; i++) {
+    fill.add(Uint8List(4 << 20));
+    if (fill.length > 8) fill.clear();
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
 }
 
 /// sends one message back to the port in it
