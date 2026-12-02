@@ -1,3 +1,7 @@
+## Unreleased
+
+- Security: `url` 2.5.9 (was 2.5.8, RUSTSEC-2026-0592). The old version could overflow the stack in `Url::origin()`. The driver does not call `origin()`, so the risk was low.
+
 ## 3.2.3
 
 - Faster query results. The numbers are from a test on Linux with MySQL 8.4 on 1 core (20 rows with a JSON column for each request).
