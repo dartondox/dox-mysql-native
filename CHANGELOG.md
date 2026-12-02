@@ -1,4 +1,4 @@
-## Unreleased
+## 3.2.4
 
 - Security: `url` 2.5.9 (was 2.5.8, RUSTSEC-2026-0592). The old version could overflow the stack in `Url::origin()`. The driver does not call `origin()`, so the risk was low.
 
