@@ -39,15 +39,15 @@ const List<int> _waitSeconds = <int>[1, 3];
 /// `dart run tool/native_hashes.dart v<version>`
 const Map<String, String> _sha256 = <String, String>{
   'dox_mysql_native-linux-arm64.so':
-      '634f005c69a9496a3705f14f31af40cf68db68a79f242e7da078e1b8ee155aec',
+      '622c7e751cbed5377b9850e685f5862dcb07acd946c604ff9b535a6cf5408c38',
   'dox_mysql_native-linux-x64.so':
-      '1ba61ec632b127c0c239424381a5ad220f704cd19dc324d007712c5a615d4dfd',
+      '5952162decde4fdf4dcc9408700bd35f2d09a337a7a79820a695a810309a6aeb',
   'dox_mysql_native-macos-arm64.dylib':
-      '34b44b6fd9319ac44f2ec998c94e8a98bf9cfb317ffdadb2d38307d637b492ef',
+      'd0756aaa2233d6575caba8240f36b8f8e15c66c12f2b03b0fda529aa094cec53',
   'dox_mysql_native-macos-x64.dylib':
-      'f103d46de53a8462f426111ab3908bd6169942f2fa2bd2970bb421582b52b196',
+      'cde0f6409c9e7c6d16b0f7aa02b8fd8700bcedb4bb98ea87d1ea718b5fb8e7e0',
   'dox_mysql_native-windows-x64.dll':
-      '89e17cc5a5c58f1a2b3710691c1ed399b34aff7044c8217cfab1d7946c915b68',
+      '224c9c2506b7b33d1ffaf3b4a07769171b06335a3fb739d647614aff5f492b60',
 };
 
 void main(List<String> args) async {
