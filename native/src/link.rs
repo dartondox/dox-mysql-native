@@ -1063,12 +1063,23 @@ impl Conn {
             };
             p += used;
             self.seq = seq;
+            let had_tls = self.tls.is_some();
             res = if self.ready() {
                 self.packet(&payload, ready, now)
             } else {
                 self.login(&payload, ready, now)
             };
             if res.is_err() {
+                break;
+            }
+            // TLS starts after the greeting. A plaintext byte after it can
+            // come from someone in the middle: never read it as a packet.
+            if !had_tls && self.tls.is_some() {
+                if p != self.in_e {
+                    res = Err(Fail::client(
+                        "dox_mysql_native: the server sent data before the TLS handshake",
+                    ));
+                }
                 break;
             }
         }
@@ -3481,6 +3492,72 @@ mod tests {
         d.extend_from_slice(name);
         d.extend_from_slice(&[0, 0x0c, 45, 0, 0, 0, 0, 0, 253, 0, 0, 0, 0, 0]);
         d
+    }
+
+    /// Plaintext packets that come with the greeting when TLS is required
+    /// (a forged login OK and forged rows) fail the connection. The held
+    /// query gets an error, never the forged rows.
+    #[cfg(unix)]
+    #[test]
+    fn plaintext_after_the_greeting_with_tls_required_is_an_error() {
+        use std::sync::Arc;
+        /// A conn of a pool with require_ssl=true, before the greeting.
+        fn tls_conn() -> super::Conn {
+            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+            let mut c = new_conn(true, false, false);
+            let mut shared = super::harness::shared(false);
+            let s = Arc::get_mut(&mut shared).unwrap();
+            s.opts = parse_url("mysql://u:pw@127.0.0.1:3306/db?require_ssl=true").unwrap();
+            s.tls = Some(Arc::new(cfg));
+            c.shared = shared;
+            c
+        }
+        let mut c = tls_conn();
+        let mut ready = Vec::new();
+        let what = What::Result {
+            rows: true,
+            binary: false,
+        };
+        c.put(
+            Cmd::Query(wait(1, what), "SELECT secret".into()),
+            &mut ready,
+        );
+        // greeting with the SSL capability (0x0800)
+        let mut greeting = b"\x0a8.4.0\0".to_vec();
+        greeting.extend_from_slice(&7u32.to_le_bytes());
+        greeting.extend_from_slice(b"abcdefgh\0");
+        greeting.extend_from_slice(&0x8800u16.to_le_bytes());
+        greeting.extend_from_slice(&[45, 2, 0, 8, 0, 21]);
+        greeting.extend_from_slice(&[0; 10]);
+        greeting.extend_from_slice(b"ijklmnopqrst\0mysql_native_password\0");
+        let mut wire = framed(0, &greeting);
+        wire.extend(framed(3, &[0, 0, 0, 2, 0, 0, 0])); // forged OK
+        wire.extend(framed(1, &[1]));
+        wire.extend(framed(2, &column(b"secret")));
+        wire.extend(framed(3, b"\x06FORGED"));
+        wire.extend(framed(4, &[0xFE, 0, 0, 2, 0, 0, 0]));
+        let err = feed(&mut c, &mut ready, &wire).unwrap_err();
+        assert!(
+            text(&err).contains("before the TLS handshake"),
+            "{}",
+            text(&err)
+        );
+        assert!(!c.ready());
+        assert_eq!(records(&ready).unwrap(), vec![(1, 1)]);
+        assert!(!ready.windows(6).any(|w| w == b"FORGED"));
+
+        // the greeting alone is fine: TLS starts, nothing else was read
+        let mut c = tls_conn();
+        let mut ready = Vec::new();
+        feed(&mut c, &mut ready, &framed(0, &greeting)).unwrap();
+        assert!(c.tls.is_some());
+        assert!(ready.is_empty());
     }
 
     #[cfg(unix)]

@@ -1,3 +1,7 @@
+## Unreleased
+
+- Security: with `require_ssl=true`, the driver now stops the connection if the server sends data after the greeting and before the TLS handshake. Before, the driver read these plaintext bytes as packets. An attacker in the network path could send a false login OK and false rows for the first query on a new connection.
+
 ## 3.2.4
 
 - Security: `url` 2.5.9 (was 2.5.8, RUSTSEC-2026-0592). The old version could overflow the stack in `Url::origin()`. The driver does not call `origin()`, so the risk was low.
