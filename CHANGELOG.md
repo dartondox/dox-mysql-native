@@ -1,4 +1,4 @@
-## Unreleased
+## 3.2.5
 
 - Security: with `require_ssl=true`, the driver now stops the connection if the server sends data after the greeting and before the TLS handshake. Before, the driver read these plaintext bytes as packets. An attacker in the network path could send a false login OK and false rows for the first query on a new connection.
 
