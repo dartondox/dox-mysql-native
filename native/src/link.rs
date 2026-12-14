@@ -3503,13 +3503,11 @@ mod tests {
         use std::sync::Arc;
         /// A conn of a pool with require_ssl=true, before the greeting.
         fn tls_conn() -> super::Conn {
-            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(rustls::RootCertStore::empty())
-            .with_no_client_auth();
+            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls::provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth();
             let mut c = new_conn(true, false, false);
             let mut shared = super::harness::shared(false);
             let s = Arc::get_mut(&mut shared).unwrap();
