@@ -44,9 +44,20 @@ fn roots(o: &TlsOpts) -> Result<RootCertStore, String> {
     Ok(roots)
 }
 
+/// The rustls crypto provider, backed by ring.
+///
+/// rustls 0.23.48 deprecates `ring::default_provider` because ring has no
+/// post-quantum key exchange; only aws-lc-rs has it. Moving to aws-lc-rs
+/// changes the native build on every target, so it is its own change.
+/// Until then this keeps the same provider as before.
+#[allow(deprecated)]
+pub(crate) fn provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// The client config of a pool, or why it can not be built.
 pub(crate) fn config(o: &TlsOpts) -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(provider());
     let roots = Arc::new(roots(o)?);
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
