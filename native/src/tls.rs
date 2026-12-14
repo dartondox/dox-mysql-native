@@ -49,7 +49,8 @@ fn roots(o: &TlsOpts) -> Result<RootCertStore, String> {
 /// rustls 0.23.48 deprecates `ring::default_provider` because ring has no
 /// post-quantum key exchange; only aws-lc-rs has it. Moving to aws-lc-rs
 /// changes the native build on every target, so it is its own change.
-/// Until then this keeps the same provider as before.
+/// Until then this keeps ring's default provider. Since 0.23.48 its key
+/// exchange order is P-384, X25519, P-256 (it was X25519 first).
 #[allow(deprecated)]
 pub(crate) fn provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
