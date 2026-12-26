@@ -357,11 +357,14 @@ void main() {
       int cut = 0;
       server.onWire = (Uint8List wire) => wire.sublist(0, cut);
       MysqlNativePool pool = open('pool_max=1&request_timeout_ms=5000');
+      // A timer can fire after this test: it must not close the clients of
+      // the server of the next test.
+      FakeServer mine = server;
       for (; cut < whole.length; cut++) {
         Future<MysqlNativeResult> result = pool.query('abc');
         // the server closes after the cut
         Timer(const Duration(milliseconds: 5), () {
-          for (FakeClient client in server.clients) {
+          for (FakeClient client in mine.clients) {
             client.close();
           }
         });
