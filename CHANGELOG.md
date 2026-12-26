@@ -1,3 +1,20 @@
+## Unreleased
+
+- The engine is now Dart. Before, it was a Rust library. The sockets and the pool are those of the `dox_io` package. The API does not change.
+- This package has no native library and no build hook. There is no download, and you do not need Rust. The user defines `lib_path` and `skip` of `dox_mysql_native` have no effect now. TLS uses the library of `dox_io`, which the build hook of `dox_io` gets.
+- As before, build a program with `dart build cli`. `dart compile exe` does not build it, because `dox_io` has a build hook.
+- Changed: an `ssl_ca` file (`sslRootCert`) that is not a valid PEM file gives the error `is not a valid PEM file: ` with the reason.
+- Changed: a request in a transaction that is not open now gives the error `the transaction is closed`.
+- Changed: if the driver cannot tell that a `KILL` stopped a cancelled query, it closes the connection of that query.
+- Changed: a maximum of 4 `KILL` connections are open at one time for a pool. The other cancels wait.
+- Changed: the driver rounds `tcp_keepalive` up to full seconds.
+- Changed: a column name longer than 65535 bytes works. Before, it was an error.
+- Changed: the driver closes the connection with the error `bad packet from the server` when the server asks for a local file. It does the same when a result has 0 columns or more than 65535 columns.
+- Changed: a `PREPARE` does not go to the server before a command that waits on the same connection and that can change the schema.
+- New dependency: `dox_io`. `code_assets`, `hooks` and `ffi` are not dependencies now.
+- New: fuzz targets in Dart for the code that reads bytes from the server (`fuzz/`). They replace the `cargo fuzz` targets. CI runs them when `lib/` or `fuzz/` changes.
+- A release has no libraries in the GitHub release now. CI runs the tests on Linux, macOS and Windows.
+
 ## 3.2.5
 
 - Security: with `require_ssl=true`, the driver now stops the connection if the server sends data after the greeting and before the TLS handshake. Before, the driver read these plaintext bytes as packets. An attacker in the network path could send a false login OK and false rows for the first query on a new connection.
