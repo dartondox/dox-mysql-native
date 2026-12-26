@@ -10,6 +10,7 @@ environment:
 dependencies:
   code_assets: ^2.1.0
   crypto: ^3.0.7
+  dox_io: ^0.0.1-dev.4
   ffi: ^2.2.0
   hooks: ^2.2.0
 
