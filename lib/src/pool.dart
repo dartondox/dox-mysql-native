@@ -43,7 +43,7 @@ class MysqlNativePool {
   /// The pool with the [handle] of a pool of this isolate or another one.
   ///
   /// It works also after the isolate that opened the pool ended without a
-  /// [close]. Only then can another isolate close the pool.
+  /// [close]. Only then can another isolate close the pool, see [close].
   MysqlNativePool.fromHandle(this.handle);
 
   /// the id of the pool
@@ -331,9 +331,13 @@ class MysqlNativePool {
   /// all of them. Running queries finish. Call it once per
   /// [MysqlNativePool.open], in the isolate that opened the pool.
   ///
-  /// While that isolate lives, a pool from [MysqlNativePool.fromHandle], or a copy
-  /// in another isolate, closes only itself. When it ended without a [close],
-  /// the pool stays open, and any isolate that has the [handle] can close it.
+  /// While that isolate lives, a pool from [MysqlNativePool.fromHandle] in another
+  /// isolate, or a copy there, closes only itself. In the isolate that opened
+  /// the pool, it gives back an open too.
+  ///
+  /// When that isolate ended without a [close], the pool stays open. Then any
+  /// isolate that has the [handle] can close it. It needs one close for each
+  /// open: after two opens of the same settings, one [close] is not enough.
   void close() {
     if (_closed) return;
     _closed = true;

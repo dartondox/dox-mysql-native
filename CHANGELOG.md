@@ -11,6 +11,7 @@
 - Changed: a column name longer than 65535 bytes works. Before, it was an error.
 - Changed: the driver closes the connection with the error `bad packet from the server` when the server asks for a local file. It does the same when a result has 0 columns or more than 65535 columns.
 - Changed: a `PREPARE` does not go to the server before a command that waits on the same connection and that can change the schema.
+- Changed: while the isolate that opened a pool lives, a `close` in another isolate does not close the shared pool. Before, it gave back the open of the first isolate. After the first isolate ended, a `close` in another isolate closes the pool.
 - New dependency: `dox_io`. `code_assets`, `hooks` and `ffi` are not dependencies now.
 - New: fuzz targets in Dart for the code that reads bytes from the server (`fuzz/`). They replace the `cargo fuzz` targets. CI runs them when `lib/` or `fuzz/` changes.
 - A release has no libraries in the GitHub release now. CI runs the tests on Linux, macOS and Windows.
