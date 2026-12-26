@@ -9,7 +9,7 @@ environment:
 
 dependencies:
   crypto: ^3.0.7
-  dox_io: ^0.0.1-dev.4
+  dox_io: ^0.1.0-dev.1
 
 dev_dependencies:
   covfuzz: 0.1.1
