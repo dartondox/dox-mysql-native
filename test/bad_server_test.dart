@@ -199,7 +199,7 @@ void main() {
         (events.single as MysqlException).message,
         startsWith('bad result:'),
       );
-      // the cancel reached Rust: it stops the query on the server with
+      // the cancel reached the client: it stops the query on the server with
       // KILL QUERY (the id of the connection in the greeting is 7)
       for (int i = 0; i < 100 && !queries.contains('KILL QUERY 7'); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));

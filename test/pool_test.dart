@@ -106,7 +106,7 @@ void main() {
   }
 
   test('a big result (sent without a copy)', () async {
-    // over 64 KiB: Rust gives the bytes to Dart as external typed data.
+    // over 64 KiB: more than one read of the socket.
     // 1000 rows: MariaDB stops a recursive CTE after 1000 steps by default.
     MysqlNativeResult r = await pool.query(
       "SELECT n, REPEAT('x', 100) AS t FROM (WITH RECURSIVE s(n) AS "

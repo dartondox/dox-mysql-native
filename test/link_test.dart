@@ -4,7 +4,7 @@ import 'dart:isolate';
 import 'package:dox_mysql_native/dox_mysql_native.dart';
 import 'package:test/test.dart';
 
-/// Tests of the Rust client on the isolate thread: pipelining, the
+/// Tests of the client on the isolate thread: pipelining, the
 /// process-wide connection limit, fairness and cleanup. Same env vars as
 /// pool_test.dart.
 String host = Platform.environment['DB_HOST'] ?? '127.0.0.1';
