@@ -789,23 +789,31 @@ void main() {
     });
 
     test('no answer to the DO 0 behind a KILL', () async {
-      MysqlNativePool pool = openOne();
+      MysqlNativePool pool = open('pool_max=1&request_timeout_ms=2000');
       server.onCommand = (int command, Uint8List payload) {
         String sent = String.fromCharCodes(payload, 1);
-        if (sent == 'H' || sent == 'DO 0') return null;
+        if (<String>['H', 'DO 0', 'NEXT'].contains(sent)) return null;
         if (sent.startsWith('KILL')) {
           server.clients.first.answer(<List<int>>[error(1317, 'stopped')]);
         }
         return <List<int>>[ok];
       };
+      int tx = await pool.begin().timeout(_soon);
       MysqlCancelToken token = MysqlCancelToken();
       Timer(const Duration(milliseconds: 100), token.cancel);
       await expectLater(
-        pool.query('H', cancelToken: token).timeout(_soon),
+        pool.query('H', transaction: tx, cancelToken: token).timeout(_soon),
         throwsA(isA<MysqlQueryCancelledException>()),
       );
-      expect(await Isolate.run(_worksSoon(pool.handle)), isTrue);
-      expect(server.commands, contains('\x03DO 0'));
+      await Future<void>.delayed(const Duration(milliseconds: 1400));
+      expect(server.commands.last, '\x03DO 0');
+      // it fails with the time of the DO 0, not after its own 2 s
+      Stopwatch time = Stopwatch()..start();
+      await expectLater(
+        pool.query('NEXT', transaction: tx).timeout(_soon),
+        _fails('timeout, no answer in 2 s'),
+      );
+      expect(time.elapsedMilliseconds, lessThan(1300));
     });
 
     test('an error for the reset: the next user has a new session', () async {
@@ -814,9 +822,23 @@ void main() {
       ]);
       MysqlNativePool pool = openOne();
       await pool.query('x').timeout(_soon);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // right after the answer: the reset is on its way
       await pool.query('y').timeout(_soon);
       expect(server.clients, hasLength(2));
+    });
+
+    test('a reset that worked: the next ones hold up nothing', () async {
+      int resets = 0;
+      server.onCommand = (int command, Uint8List payload) =>
+          command == Com.reset && ++resets > 1 ? null : <List<int>>[ok];
+      MysqlNativePool pool = openOne();
+      await pool.query('x').timeout(_soon);
+      await pool.query('y').timeout(_soon);
+      // behind the reset with no answer
+      pool.query('z').ignore();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(server.commands.last, '\x03z');
+      expect(server.clients, hasLength(1));
     });
   });
 

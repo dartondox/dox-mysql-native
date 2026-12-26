@@ -391,6 +391,9 @@ class _Capture implements Stdout {
   final StringBuffer text = StringBuffer();
 
   @override
+  Future<void> get done => Future<void>.value();
+
+  @override
   void writeln([Object? object = '']) => text.writeln(object);
 
   @override

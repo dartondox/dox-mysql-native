@@ -114,8 +114,16 @@ final class MysqlDriver extends PoolDriver {
     return Kill.send(job, _warn);
   }
 
-  static void _warn(String why) => stderr.writeln(
-    '[mysql] warning: KILL of a cancelled or timed out query failed, it may '
+  /// Says [text] on stderr. When nobody reads that any more, the write is an
+  /// error of [Stdout.done], and one that nobody hears would end the app.
+  static void warn(String text) {
+    stderr
+      ..done.ignore()
+      ..writeln('[mysql] warning: $text');
+  }
+
+  static void _warn(String why) => warn(
+    'KILL of a cancelled or timed out query failed, it may '
     'still run on the server: $why',
   );
 

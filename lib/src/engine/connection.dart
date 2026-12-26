@@ -99,6 +99,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     _count = state[1]! as int;
     _maria = state[2]! as bool;
     _eofs = state[3]! as bool;
+    _canReset = state[4]! as bool;
   }
 
   @override
@@ -106,7 +107,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     for (Statement s in _statements.values) {
       s.at < 0 ? fresh.add(s.record) : moved!.use(s.at, s.used);
     }
-    return <Object?>[_uses, _count, _maria, _eofs];
+    return <Object?>[_uses, _count, _maria, _eofs, _canReset];
   }
 
   // ---- the login ----
@@ -231,6 +232,9 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
 
   /// A request ran since the last COM_RESET_CONNECTION.
   bool _isUsed = false;
+
+  /// The server took a COM_RESET_CONNECTION before.
+  bool _canReset = false;
 
   @override
   void put(covariant MysqlRequest request, List<Object?> values) {
@@ -564,9 +568,9 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
         moved.remove(at);
       }
     }
-    // An old server can refuse it, so nothing goes out behind it: that would
-    // run in the old session.
-    if (_eofs) reserve(true);
+    // An old server or a proxy can refuse it, so nothing goes out behind the
+    // first one: that would run in the old session.
+    if (!_canReset) reserve(true);
     _runInternal(Com.reset, _none, isReset: true);
   }
 
@@ -734,7 +738,10 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     } else if (b[start] != 0x00) {
       throw badPacket();
     }
-    if (_eofs && reply.isReset) reserve(false);
+    if (reply.isReset && !_canReset) {
+      _canReset = b[start] == 0x00;
+      reserve(false);
+    }
     _shift();
     _goOn();
   }

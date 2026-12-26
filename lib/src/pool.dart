@@ -192,8 +192,8 @@ class MysqlNativePool {
         Uri.tryParse(url)?.queryParameters ?? <String, String>{};
     if (query.containsKey('ssl_ca') && query['require_ssl'] != 'true') {
       _warnedCaIgnored = true;
-      stderr.writeln(
-        '[mysql] warning: sslRootCert (ssl_ca) is ignored '
+      MysqlDriver.warn(
+        'sslRootCert (ssl_ca) is ignored '
         'because TLS is off (secure / require_ssl is not on).',
       );
     }
