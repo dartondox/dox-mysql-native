@@ -1,4 +1,4 @@
-## Unreleased
+## 3.3.0-alpha.1
 
 - The engine is now Dart. Before, it was a Rust library. The sockets and the pool are those of the `dox_io` package. The API does not change.
 - This package has no native library and no build hook. There is no download, and you do not need Rust. The user defines `lib_path` and `skip` of `dox_mysql_native` have no effect now. TLS uses the library of `dox_io`, which the build hook of `dox_io` gets.
