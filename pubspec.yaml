@@ -1,5 +1,5 @@
 name: dox_mysql_native
-description: Fast native MySQL and MariaDB client for Dart, the default MySQL driver of the Dox ORM. A small Rust client runs on the thread of each isolate, with a shared pool and a prepared statement cache. Dart gets typed rows.
+description: Fast MySQL and MariaDB client in pure Dart, on the sockets of dox_io. The default MySQL driver of the Dox ORM, with a pool that isolates share.
 version: 3.2.5
 repository: https://github.com/dartondox/dox-mysql-native
 homepage: https://dartondox.dev
@@ -8,12 +8,10 @@ environment:
   sdk: ^3.13.0
 
 dependencies:
-  code_assets: ^2.1.0
   crypto: ^3.0.7
   dox_io: ^0.0.1-dev.4
-  ffi: ^2.2.0
-  hooks: ^2.2.0
 
 dev_dependencies:
+  covfuzz: 0.1.1
   lints: ^6.1.0
   test: ^1.33.0
