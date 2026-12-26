@@ -1,6 +1,8 @@
 import 'package:dox_mysql_native/src/engine/url.dart';
 import 'package:test/test.dart';
 
+const int _second = 1000000;
+
 MysqlSettings _read(String url) => MysqlSettings.parse(url)!;
 
 void main() {
@@ -13,7 +15,7 @@ void main() {
     expect((s.user, s.password), ('us@er', 'p@ss+w'));
     expect((s.host, s.port, s.database), ('::1', 3307, 'my-db'));
     expect((s.min, s.max, s.statements), (2, 5, 8));
-    expect(s.idle, const Duration(seconds: 60));
+    expect(s.idle, 60 * _second);
     expect(s.reset, isFalse);
     expect((s.secure, s.verifyCa, s.verifyName), (true, false, true));
     expect(s.caFile, isNull);
@@ -24,9 +26,9 @@ void main() {
     expect((s.host, s.port, s.password), ('localhost', 3306, ''));
     expect((s.database, s.unixPath), (null, null));
     expect((s.min, s.max, s.statements), (10, 100, 32));
-    expect((s.idle, s.maxAge, s.keepAlive), (null, null, null));
-    expect((s.maxAgeJitter, s.inactive), (Duration.zero, Duration.zero));
-    expect(s.timeout, const Duration(seconds: 300));
+    expect((s.idle, s.maxAge, s.keepAlive), (0, 0, 0));
+    expect((s.maxAgeJitter, s.inactive), (0, 0));
+    expect(s.timeout, 300 * _second);
     expect((s.reset, s.noDelay, s.serverKill), (true, true, true));
     expect((s.foundRows, s.clearText, s.secure), (false, false, false));
     expect((s.verifyCa, s.verifyName, s.publicRoots), (true, true, true));
@@ -41,23 +43,25 @@ void main() {
       '&built_in_roots=false&verify_identity=false&secure_auth=true'
       '&ttl_check_interval=3&max_allowed_packet=5',
     );
-    expect(s.idle, const Duration(seconds: 7));
-    expect(s.maxAge, const Duration(seconds: 9));
-    expect(s.maxAgeJitter, const Duration(seconds: 4));
-    expect(s.keepAlive, const Duration(milliseconds: 1500));
-    expect(s.inactive, const Duration(seconds: 3));
-    expect(s.timeout, const Duration(milliseconds: 1));
+    expect(s.idle, 7 * _second);
+    expect(s.maxAge, 9 * _second);
+    expect(s.maxAgeJitter, 4 * _second);
+    expect(s.keepAlive, 2);
+    expect(s.inactive, 3 * _second);
+    expect(s.timeout, 1000);
     expect((s.foundRows, s.clearText), (true, true));
     expect((s.noDelay, s.serverKill), (false, false));
     expect((s.publicRoots, s.verifyName), (false, false));
     // conn_ttl wins, in any order
     s = _read('mysql://u@h/d?conn_ttl=1&wait_timeout=7');
-    expect(s.idle, const Duration(seconds: 1));
+    expect(s.idle, 1 * _second);
     s = _read('mysql://u@h/d?ssl_ca=/etc/ca%20b+c.pem&socket=/tmp/my.sock');
     expect((s.caFile, s.unixPath), ('/etc/ca b c.pem', '/tmp/my.sock'));
     // no overflow of the clock
     s = _read('mysql://u@h/d?conn_ttl=9000000000000000000');
-    expect(s.idle!.inDays, greaterThan(10000));
+    expect(s.idle, greaterThan(10000 * 86400 * _second));
+    // 0 is a limit too: a free connection is over it at once
+    expect(_read('mysql://u@h/d?conn_ttl=0').idle, 1);
   });
 
   test('odd names and passwords', () {

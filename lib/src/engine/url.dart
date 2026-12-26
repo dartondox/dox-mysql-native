@@ -2,74 +2,149 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dox_io/libc.dart' as c;
+import 'package:dox_mysql_native/src/engine/pool/driver.dart';
+
 /// What a `mysql://user:password@host:port/database?options` URL says.
-final class MysqlSettings {
-  MysqlSettings._(this.key);
+final class MysqlSettings extends PoolSettings {
+  MysqlSettings._(this.key, _Url url)
+    : unixPath = url.unixPath,
+      user = url.user,
+      password = url.password,
+      database = url.database,
+      min = url.min,
+      statements = url.statements,
+      maxAgeJitter = url.maxAgeJitter,
+      inactive = url.inactive,
+      reset = url.reset,
+      noDelay = url.noDelay,
+      keepAlive = url.keepAlive,
+      foundRows = url.foundRows,
+      clearText = url.clearText,
+      serverKill = url.serverKill,
+      secure = url.secure,
+      verifyCa = url.verifyCa,
+      verifyName = url.verifyName,
+      publicRoots = url.publicRoots,
+      caFile = url.caFile,
+      super(
+        host: url.host,
+        port: url.port,
+        max: url.max,
+        timeout: url.timeout,
+        maxAge: url.maxAge,
+        idle: url.idle ?? 0,
+      );
 
   /// Reads [url]. Null: not a mysql:// URL, an unknown option or a bad value.
   static MysqlSettings? parse(String url) {
-    MysqlSettings settings = MysqlSettings._(url);
-    return settings._read(url) ? settings : null;
+    _Url read = _Url();
+    return read._read(url) ? MysqlSettings._(url, read) : null;
   }
 
-  /// the URL: the same one shares a pool
+  @override
   final String key;
 
+  @override
+  final String? unixPath;
+  final String user;
+  final String password;
+
+  /// null: none
+  final String? database;
+
+  /// More free connections than this close after [inactive].
+  @override
+  final int min;
+  @override
+  final int inactive;
+  @override
+  final int maxAgeJitter;
+
+  /// the most prepared statements of one connection
+  final int statements;
+
+  /// COM_RESET_CONNECTION when a connection has no request left
+  final bool reset;
+  final bool noDelay;
+
+  /// In seconds, 0: off.
+  final int keepAlive;
+  final bool foundRows;
+
+  /// a server can ask for the password in clear text
+  final bool clearText;
+
+  /// stop a cancelled or timed out query on the server with KILL
+  final bool serverKill;
+
+  final bool secure;
+  final bool verifyCa;
+  final bool verifyName;
+  final bool publicRoots;
+
+  /// a PEM file with more CA certificates to trust
+  final String? caFile;
+
+  /// TLS is only for TCP.
+  @override
+  bool get usesTls => secure && unixPath == null;
+
+  @override
+  bool get checksTls => verifyCa;
+
+  @override
+  bool get anyName => !verifyName;
+
+  @override
+  String connectError(Object why) {
+    String to = unixPath ?? 'host $host, port $port';
+    return 'dox_mysql_native: can not connect to $to: $why';
+  }
+
+  @override
+  String tlsError(Object why) => 'dox_mysql_native: TLS: $why';
+
+  @override
+  void tune(int fd) {
+    // as in the old client, an option that the system refuses is no error
+    if (!noDelay) c.setOption(fd, c.ipprotoTcp, c.tcpNoDelay, _number(0));
+    if (keepAlive == 0) return;
+    c.setOption(fd, c.solSocket, c.soKeepAlive, _number(1));
+    c.setOption(fd, c.ipprotoTcp, c.tcpKeepIdle, _number(keepAlive));
+  }
+
+  static Uint8List _number(int v) =>
+      Uint8List(4)..buffer.asByteData().setUint32(0, v, Endian.host);
+}
+
+/// Reads the URL. The times are in microseconds.
+final class _Url {
   String host = '';
   int port = 3306;
-
-  /// a Unix socket file instead of TCP
   String? unixPath;
   String user = '';
   String password = '';
-
-  /// null: none
   String? database;
-
-  /// the most connections
   int max = 100;
-
-  /// More free connections than this close after [inactive].
   int min = 10;
   int statements = 32;
-
-  /// the longest wait for one request
-  Duration timeout = const Duration(seconds: 300);
-
-  /// A connection that was free for this long is closed, not used. Null: no
-  /// limit.
-  Duration? idle;
-
-  /// A connection older than this, plus a random part of [maxAgeJitter], is
-  /// closed once it is free. Null: no limit.
-  Duration? maxAge;
-  Duration maxAgeJitter = Duration.zero;
-
-  /// How long a connection over [min] can be free. Zero: no limit.
-  Duration inactive = Duration.zero;
-
-  /// COM_RESET_CONNECTION when a connection has no request left
+  int timeout = 300 * _second;
+  int? idle;
+  int maxAge = 0;
+  int maxAgeJitter = 0;
+  int inactive = 0;
   bool reset = true;
   bool noDelay = true;
-  Duration? keepAlive;
+  int keepAlive = 0;
   bool foundRows = false;
-
-  /// a server can ask for the password in clear text
   bool clearText = false;
-
-  /// stop a cancelled or timed out query on the server with KILL
   bool serverKill = true;
-
   bool secure = false;
   bool verifyCa = true;
   bool verifyName = true;
   bool publicRoots = true;
-
-  /// a PEM file with more CA certificates to trust
   String? caFile;
-
-  /// TLS is only for TCP.
-  bool get usesTls => secure && unixPath == null;
 
   bool _read(String url) {
     const String scheme = 'mysql://';
@@ -125,7 +200,7 @@ final class MysqlSettings {
   );
 
   bool _options(String query) {
-    Duration? waitTimeout;
+    int? waitTimeout;
     for (String pair in query.split('&')) {
       if (pair.isEmpty) continue;
       int equals = pair.indexOf('=');
@@ -172,19 +247,20 @@ final class MysqlSettings {
         case 'stmt_cache_size' when number != null:
           statements = number;
         case 'conn_ttl' when number != null:
-          idle = _seconds(number);
+          idle = _limit(number);
         case 'wait_timeout' when number != null:
-          waitTimeout = _seconds(number);
+          waitTimeout = _limit(number);
         case 'abs_conn_ttl' when number != null:
-          maxAge = _seconds(number);
+          maxAge = _limit(number);
         case 'abs_conn_ttl_jitter' when number != null:
-          maxAgeJitter = _seconds(number);
+          maxAgeJitter = _micros(number, _second);
         case 'inactive_connection_ttl' when number != null:
-          inactive = _seconds(number);
+          inactive = _micros(number, _second);
         case 'tcp_keepalive' when number != null:
-          keepAlive = _millis(number);
+          // the OS counts in seconds
+          keepAlive = (_micros(number, 1000) / _second).ceil();
         case 'request_timeout_ms' when number != null:
-          timeout = _millis(number < 1 ? 1 : number);
+          timeout = _micros(number < 1 ? 1 : number, 1000);
         // not used
         case 'ttl_check_interval' || 'max_allowed_packet' when number != null:
           break;
@@ -198,14 +274,17 @@ final class MysqlSettings {
 
   static final RegExp _digits = RegExp(r'^\d+$');
 
-  /// 30 years: a bigger number can overflow the clock
-  static const int _mostSeconds = 1000000000;
+  static const int _second = 1000000;
 
-  static Duration _seconds(int n) =>
-      Duration(seconds: n < _mostSeconds ? n : _mostSeconds);
+  /// 30 years: more can overflow the clock
+  static const int _most = 1000000000 * _second;
 
-  static Duration _millis(int n) =>
-      Duration(milliseconds: n < _mostSeconds * 1000 ? n : _mostSeconds * 1000);
+  static int _micros(int n, int unit) => n < _most ~/ unit ? n * unit : _most;
+
+  /// The seconds of a limit. A limit of 0 seconds is over at once, but 0 is "no
+  /// limit" in the settings.
+  static int _limit(int seconds) =>
+      seconds == 0 ? 1 : _micros(seconds, _second);
 
   /// [text] with its `%xx` as bytes. A `%` with no 2 hex digits after it stays,
   /// and bytes that are not UTF-8 give U+FFFD. [form]: a `+` is a space.
