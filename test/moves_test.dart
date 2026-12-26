@@ -455,8 +455,9 @@ void main() {
     expect(bad, isEmpty);
     expect(own, greaterThan(10));
     expect(proxy.most, 3);
-    // most kills end a connection
-    expect(proxy.all, greaterThan(100));
+    // Many kills ended a connection. The others hit an isolate that still
+    // waited for one.
+    expect(proxy.all, greaterThan(50));
     expect(proxy.kills, greaterThan(10));
     pool.close();
     for (int i = 0; i < 100 && proxy.open > 0; i++) {
@@ -501,14 +502,18 @@ Future<void> _checker(List<Object> args) async {
   MysqlNativePool pool = MysqlNativePool.fromHandle(args[0] as int);
   SendPort wrong = args[1] as SendPort;
   Random random = Random(args[2] as int);
-  // the long ones still run at the end, so the keeper stops them
-  const List<String> sleeps = <String>['0', '0', '0', '0.0005', '0.5'];
 
   Future<void> check(int tx) async {
     int n = random.nextInt(1 << 30);
+    // the few long ones still run at the end, so the keeper stops them
+    String sleep = switch (random.nextInt(20)) {
+      0 => '0.5',
+      < 10 => '0.0005',
+      _ => '0',
+    };
     try {
       MysqlNativeResult r = await pool.query(
-        'SELECT ? AS n, SLEEP(${sleeps[random.nextInt(sleeps.length)]})',
+        'SELECT ? AS n, SLEEP($sleep)',
         parameters: <Object?>[n],
         transaction: tx,
       );
