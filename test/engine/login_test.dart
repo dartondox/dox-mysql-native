@@ -219,6 +219,42 @@ void main() {
       );
     });
 
+    test('the password goes with a key only after we asked for it', () {
+      Uint8List key = _bytes(<int>[1, ...'-----BEGIN PUBLIC KEY'.codeUnits]);
+      // not asked: nothing is sent
+      expect(sha2().answer(key, safe: false), isNull);
+      Login l = sha2()..answer(_bytes(<int>[1, 3]), safe: false);
+      expect(l.answer(key, safe: false), isNull);
+      // a switch to a plugin starts again
+      l = sha2()..answer(_bytes(<int>[1, 4]), safe: false);
+      l.answer(
+        _bytes(<int>[
+          ...<int>[0xFE, ...'caching_sha2_password'.codeUnits, 0],
+          ...Uint8List(20),
+        ]),
+        safe: false,
+      );
+      expect(l.answer(key, safe: false), isNull);
+      // another plugin never asks
+      l = login()..greet(_greeting(), tls: false);
+      expect(
+        () => l.answer(_bytes(<int>[1, 4]), safe: false),
+        _fails('unexpected packet'),
+      );
+      // a safe connection never asks
+      l = sha2();
+      expect(l.answer(_bytes(<int>[1, 4]), safe: true), isNot(<int>[2]));
+      expect(l.answer(key, safe: true), isNull);
+    });
+
+    test('a key that is too large', () {
+      Login l = sha2()..answer(_bytes(<int>[1, 4]), safe: false);
+      expect(
+        () => l.answer(_bytes(<int>[1, ...Uint8List(16385)]), safe: false),
+        _fails('RSA key of the server: 16385 bytes are too many'),
+      );
+    });
+
     test('a bad key, and no nonce', () {
       Login l = sha2()..answer(_bytes(<int>[1, 4]), safe: false);
       expect(

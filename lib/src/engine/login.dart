@@ -44,6 +44,9 @@ final class Login {
   String _plugin = '';
   Uint8List _nonce = Uint8List(0);
 
+  /// The largest RSA key (PEM) of a server: 16384 bits need about 3 KB.
+  static const int _maxKey = 16 * 1024;
+
   /// the server was asked for its RSA key
   bool _keyAsked = false;
 
@@ -178,6 +181,9 @@ final class Login {
   /// encrypted with the RSA key of the server.
   Uint8List _encrypted(Uint8List pem) {
     const String error = 'dox_mysql_native: RSA key of the server: ';
+    if (pem.length > _maxKey) {
+      throw MysqlException('$error${pem.length} bytes are too many');
+    }
     Uint8List nonce = _shortNonce;
     // an auth switch can send none: the password would go with no nonce
     if (nonce.isEmpty) throw MysqlException('${error}the nonce is empty');
