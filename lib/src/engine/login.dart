@@ -97,12 +97,18 @@ final class Login {
         (tls ? Caps.ssl : 0);
   }
 
+  /// The server sent more than its greeting before the TLS handshake. It can
+  /// come from someone in the middle: it is never read as a packet.
+  static MysqlException early() => MysqlException(
+    'dox_mysql_native: the server sent data before the TLS handshake',
+  );
+
   /// The request for TLS: the start of the [response].
   Uint8List get sslRequest => Uint8List.sublistView(response, 0, 32);
 
   /// The answer to the greeting.
   Uint8List get response {
-    OutBuffer b = OutBuffer(256)
+    PacketBuffer b = PacketBuffer(256)
       ..u32(_caps)
       ..u32(16 * 1024 * 1024) // the largest packet
       ..u8(45) // utf8mb4
@@ -124,7 +130,7 @@ final class Login {
         ..bytes(utf8.encode(_plugin))
         ..u8(0);
     }
-    return b.out.sublist(0, b.len);
+    return b.take();
   }
 
   /// The answer to a packet after the [response]. Null: nothing to send, see

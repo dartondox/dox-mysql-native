@@ -77,7 +77,7 @@ void main() {
 
   test('EXECUTE', () {
     ParamWriter w = ParamWriter()..write(<Object?>['y']);
-    OutBuffer out = OutBuffer(8)..execute(258, w.out, 0, w.len);
+    PacketBuffer out = PacketBuffer(8)..execute(258, w.out, w.len);
     expect(out.out.sublist(0, out.len), <int>[
       ...<int>[16, 0, 0, 0],
       ...<int>[0x17, 2, 1, 0, 0, 0, 1, 0, 0, 0],
@@ -86,8 +86,8 @@ void main() {
   });
 
   test('a big empty buffer is freed', () {
-    OutBuffer out = OutBuffer()
-      ..room(1 << 20)
+    PacketBuffer out = PacketBuffer()
+      ..ensure(1 << 20)
       ..reset();
     expect(out.out.length, 1 << 14);
   });

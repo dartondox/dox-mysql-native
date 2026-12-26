@@ -3,18 +3,18 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dox_io/libc.dart' as c;
-import 'package:dox_mysql_native/src/engine/connection.dart';
+import 'package:dox_io/pool.dart';
 import 'package:dox_mysql_native/src/engine/driver.dart';
 import 'package:dox_mysql_native/src/engine/json.dart';
-import 'package:dox_mysql_native/src/engine/pool/connection.dart';
-import 'package:dox_mysql_native/src/engine/pool/engine.dart';
 import 'package:dox_mysql_native/src/engine/request.dart';
 import 'package:dox_mysql_native/src/engine/sql.dart';
+import 'package:dox_mysql_native/src/engine/stop.dart';
 import 'package:dox_mysql_native/src/engine/url.dart';
 import 'package:dox_mysql_native/src/engine/values.dart';
 import 'package:dox_mysql_native/src/exceptions.dart';
 import 'package:dox_mysql_native/src/rows.dart';
 
+export 'package:dox_mysql_native/src/engine/stop.dart' show MysqlCancelToken;
 export 'package:dox_mysql_native/src/exceptions.dart';
 export 'package:dox_mysql_native/src/rows.dart' hide RowList;
 
@@ -44,6 +44,15 @@ class MysqlNativePool {
 
   /// the id of the pool
   final int handle;
+
+  /// Not a field: this object can go to another isolate, and a [Pool] can not.
+  Pool get _pool => mysql.find(handle);
+
+  /// True after [close]. Others can still use the shared pool, so this object
+  /// must refuse new work by itself.
+  bool _closed = false;
+
+  static MysqlException _isClosed() => MysqlException('the pool is closed');
 
   /// true when the sockets of dox_io work on this system: Linux, macOS and
   /// Windows.
@@ -166,25 +175,12 @@ class MysqlNativePool {
     _warnIfCaIgnored(url);
     MysqlSettings? settings = MysqlSettings.parse(url);
     if (settings == null) {
-      throw _badConfig(
+      throw MysqlDriver.badConfig(
         'not a mysql:// URL, or an unknown option or a bad option value',
       );
     }
-    try {
-      return MysqlNativePool.fromHandle(
-        Engine.instance.open(
-          const MysqlDriver(),
-          settings,
-          MysqlConnection.new,
-        ),
-      );
-    } on TlsException catch (e) {
-      throw _badConfig(e.message);
-    }
+    return MysqlNativePool.fromHandle(mysql.open(settings));
   }
-
-  static ArgumentError _badConfig(String why) =>
-      ArgumentError('dox_mysql_native: bad connection config: $why');
 
   static bool _warnedCaIgnored = false;
 
@@ -265,43 +261,64 @@ class MysqlNativePool {
     if (chunkSize < 1) {
       throw ArgumentError.value(chunkSize, 'chunkSize', 'must be 1 or more');
     }
+    List<Object?> params;
+    (sql, params) = _params(sql, parameters);
     // a bad parameter throws at once
-    MysqlRequest.scratch.write(_params(sql, parameters).$2);
-    return Stream<R>.error(_later('stream'));
+    MysqlRequest.scratch.write(params);
+    MysqlStop? start(MysqlStream<R> stream) {
+      Object? refusal = _refusal(transaction, cancelToken);
+      if (refusal != null) {
+        stream.fail(refusal);
+        return null;
+      }
+      Pool pool = _pool;
+      MysqlStop request = MysqlStop(
+        null,
+        Sql.of(sql),
+        pool,
+        token: cancelToken,
+        stream: stream,
+        count: params.length,
+        wantsRows: true,
+        fast: fast,
+        chunk: chunkSize,
+      );
+      mysql.query(pool, request, params, transaction);
+      return request;
+    }
+
+    return MysqlStream<R>(start).controller.stream;
   }
 
-  // ponytail: streams, running cancels and other isolates come with the next
-  // steps of the Dart engine
-  static UnsupportedError _later(String what) =>
-      UnsupportedError('dox_mysql_native: $what is not in the Dart engine yet');
+  /// Why a request can not run now, or null.
+  Object? _refusal(int transaction, MysqlCancelToken? token) {
+    // a transaction goes on after the close
+    if (_closed && transaction == 0) return _isClosed();
+    return token != null && token.isCancelled
+        ? MysqlQueryCancelledException()
+        : null;
+  }
 
   /// Starts a transaction on one connection. Use its id as `transaction`
   /// of [query], then [commit] or [rollback] it.
   Future<int> begin() async {
+    if (_closed) throw _isClosed();
     Completer<MysqlNativeResult> done = Completer<MysqlNativeResult>();
-    _send(MysqlRequest.begin(done), 0);
+    mysql.begin(_pool, MysqlRequest.step(PoolRequest.isBegin, done));
     return (await done.future).insertId;
   }
 
   /// Commits the transaction and gives its connection back to the pool.
-  Future<void> commit(int transaction) => _end(transaction, 'COMMIT');
+  Future<void> commit(int transaction) =>
+      _end(transaction, PoolRequest.isCommit);
 
   /// Rolls the transaction back and gives its connection back to the pool.
-  Future<void> rollback(int transaction) => _end(transaction, 'ROLLBACK');
+  Future<void> rollback(int transaction) =>
+      _end(transaction, PoolRequest.isRollback);
 
-  Future<void> _end(int transaction, String command) {
+  Future<void> _end(int transaction, int kind) {
     Completer<MysqlNativeResult> done = Completer<MysqlNativeResult>();
-    MysqlRequest request = MysqlRequest.end(done, command);
-    Engine engine = Engine.instance;
-    PoolConnection? conn = engine.inTx(transaction);
-    if (conn == null) {
-      request.fail(_noTransaction(transaction));
-    } else {
-      // new requests of it fail from now on
-      engine.forget(conn);
-      conn.ending = true;
-      engine.send(conn.pool, conn, request);
-    }
+    mysql.finish(_pool, MysqlRequest.step(kind, done), transaction);
     return done.future;
   }
 
@@ -310,7 +327,11 @@ class MysqlNativePool {
   /// all of them. Running queries finish. Call it once per
   /// [MysqlNativePool.open]; a pool from [MysqlNativePool.fromHandle] is
   /// closed by the isolate that opened it.
-  void close() => Engine.instance.close(handle);
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    mysql.close(handle, _pool);
+  }
 
   /// [fast]: the result is a [MysqlNativeRows], so [R] must be that type.
   Future<R> _query<R extends MysqlNativeResult>(
@@ -323,53 +344,41 @@ class MysqlNativePool {
   }) {
     List<Object?> params;
     (sql, params) = _params(sql, parameters);
-    // a bad parameter throws at once
-    MysqlRequest.scratch.write(params);
-    if (token != null) {
-      return Future<R>.error(
-        token.isCancelled
-            ? MysqlQueryCancelledException()
-            : _later('a cancel token'),
-      );
+    Object? refusal = _refusal(transaction, token);
+    if (refusal != null) {
+      // a bad parameter throws at once
+      MysqlRequest.scratch.write(params);
+      return Future<R>.error(refusal);
     }
     Completer<R> done = Completer<R>();
-    _send(
-      MysqlRequest(
-        done,
-        Sql.of(sql),
-        count: params.length,
-        wantsRows: wantsRows,
-        fast: fast,
-      ),
-      transaction,
-    );
+    Pool pool = _pool;
+    Sql parsed = Sql.of(sql);
+    MysqlRequest request = token == null
+        ? MysqlRequest(
+            PoolRequest.isQuery,
+            done,
+            parsed,
+            count: params.length,
+            wantsRows: wantsRows,
+            fast: fast,
+          )
+        : MysqlStop(
+            done,
+            parsed,
+            pool,
+            token: token,
+            count: params.length,
+            wantsRows: wantsRows,
+            fast: fast,
+          );
+    try {
+      mysql.query(pool, request, params, transaction);
+    } on MysqlException catch (e, stack) {
+      // the wrong number of parameters
+      done.completeError(e, stack);
+    }
     return done.future;
   }
-
-  void _send(MysqlRequest request, int transaction) {
-    Engine engine = Engine.instance;
-    PoolConnection? conn;
-    Pool? pool;
-    if (transaction != 0) {
-      conn = engine.inTx(transaction);
-      if (conn == null) return request.fail(_noTransaction(transaction));
-      pool = conn.pool; // it can be closed, the transaction goes on
-    } else {
-      pool = engine.find(handle);
-      if (pool == null) {
-        return request.fail(
-          engine.owns(handle)
-              ? MysqlException('the pool is closed')
-              : _later('a pool of another isolate'),
-        );
-      }
-    }
-    engine.send(pool, conn, request);
-  }
-
-  static Object _noTransaction(int id) => id == 0 || Engine.instance.owns(id)
-      ? MysqlException('transaction is closed')
-      : _later('a transaction of another isolate');
 
   static (String, List<Object?>) _params(String sql, Object? parameters) {
     if (parameters is Map<String, dynamic>) {
@@ -430,35 +439,6 @@ extension MysqlNativePoolRows on MysqlNativePool {
     int chunkSize = 1000,
     MysqlCancelToken? cancelToken,
   }) => _stream(sql, parameters, transaction, chunkSize, cancelToken, true);
-}
-
-/// Stops queries. Give it as `cancelToken` to [MysqlNativePool.query],
-/// [MysqlNativePool.execute] or [MysqlNativePool.stream], then call
-/// [cancel].
-///
-/// - A query that did not start yet does not run.
-/// - A running query is stopped on the server with `KILL QUERY`, sent on a
-///   new connection. When more queries wait on the same connection, it
-///   runs to its end instead, and its rows are dropped.
-/// - The KILL is only sent when the new connection reached the same
-///   server. Behind a proxy with its own connection ids, turn the KILL off
-///   with `serverKill: false` in [MysqlNativePool.open]. Then the query fails at once, but runs to its
-///   end on the server. The KILL connection also counts for
-///   `max_user_connections`. A KILL that fails prints a warning on stderr.
-/// - A query that ended already is not changed.
-///
-/// The query then fails with a [MysqlQueryCancelledException]. One token
-/// can stop many queries. After [cancel], new queries with it fail at
-/// once.
-class MysqlCancelToken {
-  bool _cancelled = false;
-
-  /// true after [cancel]
-  bool get isCancelled => _cancelled;
-
-  /// Stops the queries of this token.
-  // no request runs with a token yet, see [MysqlNativePool._later]
-  void cancel() => _cancelled = true;
 }
 
 /// For tests only (not exported by the package): the next result of [sql]

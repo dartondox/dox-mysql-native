@@ -1,15 +1,17 @@
 import 'dart:collection';
+import 'dart:ffi' show Int64Pointer;
 import 'dart:typed_data';
 
+import 'package:dox_io/libc.dart' as c;
+import 'package:dox_io/pool.dart';
 import 'package:dox_mysql_native/src/engine/login.dart';
 import 'package:dox_mysql_native/src/engine/packets.dart';
 import 'package:dox_mysql_native/src/engine/params.dart';
-import 'package:dox_mysql_native/src/engine/pool/connection.dart';
-import 'package:dox_mysql_native/src/engine/pool/driver.dart';
-import 'package:dox_mysql_native/src/engine/pool/engine.dart';
-import 'package:dox_mysql_native/src/engine/pool/request.dart';
+import 'package:dox_mysql_native/src/engine/relay.dart';
 import 'package:dox_mysql_native/src/engine/request.dart';
+import 'package:dox_mysql_native/src/engine/server_name.dart';
 import 'package:dox_mysql_native/src/engine/sql.dart';
+import 'package:dox_mysql_native/src/engine/stop.dart';
 import 'package:dox_mysql_native/src/engine/url.dart';
 import 'package:dox_mysql_native/src/engine/values.dart';
 import 'package:dox_mysql_native/src/exceptions.dart';
@@ -22,26 +24,172 @@ import 'package:dox_mysql_native/src/rows.dart';
 /// prepared statement: the first time, its PREPARE goes out at once, and the
 /// query waits in [_held] until the server gave the id. The commands after it
 /// wait too, so the order stays.
-final class MysqlConnection extends PoolConnection {
-  MysqlConnection(super.pool)
-    : _settings = pool.settings as MysqlSettings,
-      super();
+final class MysqlConnection extends PoolConnection with PacketWriter {
+  MysqlConnection(super.pool, super.slot, super.born, super.last);
 
-  final MysqlSettings _settings;
-  late final Login _login = Login(
-    user: _settings.user,
-    password: _settings.password,
-    database: _settings.database,
-    foundRows: _settings.foundRows,
-    clearText: _settings.clearText,
-  );
+  late final MysqlSettings _settings = pool.settings! as MysqlSettings;
   final Packets _packets = Packets();
 
-  /// the server sent its first packet
-  bool _greeted = false;
+  /// a MariaDB server
+  bool _maria = false;
 
-  /// the number of the last packet of the login
+  // ---- the commands with no whole answer yet ----
+
+  /// In the order of the commands. The queue at [head] has only the requests of
+  /// the app, and also the ones in [_held].
+  Reply? _next;
+  Reply? _newest;
+
+  void _expect(Reply reply) {
+    Reply? last = _newest;
+    last == null ? _next = reply : last.after = reply;
+    _newest = reply;
+  }
+
+  /// The first one has its whole answer.
+  void _shift() {
+    Reply first = _next!;
+    _next = first.after;
+    if (_next == null) _newest = null;
+    first.after = null;
+  }
+
+  /// A command that no request of the app waits for.
+  void _runInternal(int com, Uint8List text, [ServerName? name]) {
+    command(com, text);
+    _expect(Internal(name));
+    engine.touch(this);
+  }
+
+  @override
+  bool get isFree => _next == null && super.isFree;
+
+  // ---- moves ----
+
+  @override
+  void restore(List<Object?> state) {
+    _uses = state[0]! as int;
+    _count = state[1]! as int;
+    _maria = state[2]! as bool;
+  }
+
+  @override
+  List<Object?> save(BytesBuilder fresh) {
+    for (Statement s in _statements.values) {
+      s.at < 0 ? fresh.add(s.record) : moved!.use(s.at, s.used);
+    }
+    return <Object?>[_uses, _count, _maria];
+  }
+
+  // ---- the login ----
+
+  late final Login _login = _settings.login();
+
+  /// the server sent its first packet
+  bool _isGreeted = false;
+
+  /// the number of the last packet
   int _seq = 0;
+
+  /// The server speaks first.
+  @override
+  void connected() =>
+      state = hasTls ? PoolConnection.asking : PoolConnection.greeting;
+
+  /// The greeting before TLS.
+  Uint8List _hello = Uint8List(0);
+
+  /// A real one has less than 200 bytes.
+  static const int _longestHello = 1 << 12;
+
+  @override
+  void asked() {
+    Uint8List part = Uint8List(_longestHello);
+    int count = c.recv(fd, part, part.length);
+    if (count < 0) {
+      int error = c.errno();
+      if (c.isWait(error)) return;
+      return lost(engine.driver.talkError(error));
+    }
+    if (count == 0) return lost(engine.driver.hungUp());
+    Uint8List hello = _hello = Uint8List.fromList(<int>[
+      ..._hello,
+      ...part.take(count),
+    ]);
+    try {
+      if (!_packets.read(hello, 0, hello.length)) {
+        if (hello.length > _longestHello) throw badPacket();
+        return;
+      }
+      _login.greet(
+        Uint8List.sublistView(hello, _packets.start, _packets.end),
+        tls: true,
+      );
+      if (_packets.next != hello.length) throw Login.early();
+    } on MysqlException catch (e) {
+      return lost(e);
+    }
+    _isGreeted = true;
+    _seq = packet(_packets.seq + 1, _login.sslRequest);
+    flush();
+    if (state == PoolConnection.closed) return;
+    // what is left would go through TLS. A new socket always takes 36 bytes.
+    if (len > 0) return lost(engine.driver.hungUp());
+    startTls();
+  }
+
+  @override
+  void secured() {
+    state = PoolConnection.greeting;
+    _reply(_login.response);
+  }
+
+  void _reply(Uint8List payload) {
+    _seq = packet(_seq + 1, payload);
+    engine.touch(this);
+  }
+
+  @override
+  void greet(Uint8List b, ByteData d, int end) {
+    Packets packets = _packets;
+    try {
+      while (state == PoolConnection.greeting && packets.read(b, at, end)) {
+        at = packets.next;
+        _seq = packets.seq;
+        Uint8List payload = Uint8List.sublistView(
+          b,
+          packets.start,
+          packets.end,
+        );
+        if (!_isGreeted) {
+          _isGreeted = true;
+          _login.greet(payload, tls: false);
+          _reply(_login.response);
+          continue;
+        }
+        // nobody can read a Unix socket
+        bool safe = hasTls || _settings.unixPath != null;
+        Uint8List? answer = _login.answer(payload, safe: safe);
+        if (answer != null) _reply(answer);
+        if (_login.ready) _enter();
+      }
+    } on MysqlException catch (e) {
+      throw Broken(e);
+    }
+  }
+
+  /// The login is done. The question for the name goes out with the first
+  /// commands, so nobody waits for it.
+  void _enter() {
+    _maria = _login.maria;
+    if (_settings.serverKill && _settings.unixPath == null) {
+      Uint8List sql = ServerName.sql(maria: _maria);
+      _runInternal(Com.query, sql, ServerName());
+    } else {
+      tellKey(KillKey.of(_login.thread, Uint8List(0)));
+    }
+    opened();
+  }
 
   // ---- requests ----
 
@@ -53,34 +201,49 @@ final class MysqlConnection extends PoolConnection {
   int _heldChanges = 0;
 
   /// A request ran since the last COM_RESET_CONNECTION.
-  bool _used = false;
+  bool _isUsed = false;
 
   @override
-  void write(covariant MysqlRequest request) {
-    _used = true;
-    if (request.sql.isDdl) {
-      // Counted when it is sent: the commands after it on this connection run
+  void put(covariant MysqlRequest request, List<Object?> values) {
+    int count = request.count;
+    // first: a bad value throws
+    if (count > 0 && request.tail == null) MysqlRequest.scratch.write(values);
+    _isUsed = true;
+    if (request.isEnd) {
+      // until the server says that it worked, see [_done]
+      reserve(true);
+    } else if (request.sql.isDdl) {
+      // Changed when it is sent: the commands after it on this connection run
       // after it too. And when it is done: another connection can prepare a
       // statement while it runs, and that one has the old types.
-      pool.schema++;
+      pool.schemaChanged();
     }
-    if (request.count == 0) {
-      return _held.isEmpty ? _send(request) : _hold(request);
+    if (count == 0) {
+      if (_held.isNotEmpty) return _hold(request);
+      command(Com.query, request.sql.bytes);
+      return _expect(request);
     }
     Statement statement = _statementOf(request);
     if (!statement.isAsked && _heldChanges == 0) _prepare(statement);
-    if (statement.id >= 0 && _held.isEmpty) {
-      _send(request, statement);
-    } else {
-      request.statement = statement;
+    if (statement.id < 0 || _held.isNotEmpty) {
+      request.prepared = statement;
       statement.waiting++;
       _hold(request);
+    } else {
+      MysqlException? error = _wrongCount(statement, request);
+      if (error != null) throw error;
+      _execute(request, statement);
+      _expect(request);
     }
     _evict();
   }
 
   void _hold(MysqlRequest request) {
-    request.keep();
+    if (request.count > 0) {
+      ParamWriter scratch = MysqlRequest.scratch;
+      request.tail ??= scratch.out.sublist(0, scratch.len);
+    }
+    request.isHeld = true;
     _held.add(request);
     if (_changes(request)) _heldChanges++;
   }
@@ -88,56 +251,81 @@ final class MysqlConnection extends PoolConnection {
   static bool _changes(MysqlRequest request) =>
       request.count == 0 || request.sql.isDdl;
 
-  void _send(MysqlRequest request, [Statement? statement]) {
-    if (statement == null) {
-      command(Com.query, request.sql.bytes);
-    } else if (statement.count != request.count) {
-      left();
-      return request.fail(
-        pool.error(
-          'the statement takes ${statement.count} parameters but '
-          '${request.count} were given',
-        ),
-      );
+  void _execute(MysqlRequest request, Statement statement) {
+    Uint8List? tail = request.tail;
+    if (tail != null) {
+      execute(statement.id, tail, tail.length);
+      request.tail = null;
     } else {
-      Uint8List? tail = request.tail;
-      if (tail != null) {
-        execute(statement.id, tail, 0, tail.length);
-        request.tail = null;
-      } else {
-        ParamWriter scratch = MysqlRequest.scratch;
-        execute(statement.id, scratch.out, 0, scratch.len);
-      }
+      ParamWriter scratch = MysqlRequest.scratch;
+      execute(statement.id, scratch.out, scratch.len);
     }
-    expect(request);
   }
+
+  static MysqlException? _wrongCount(Statement s, MysqlRequest request) =>
+      s.count == request.count
+      ? null
+      : MysqlException(
+          'dox_mysql_native: the statement takes ${s.count} parameters but '
+          '${request.count} were given',
+        );
 
   /// Sends the requests of [_held] that can go now, in their order.
   void _release() {
     while (_held.isNotEmpty) {
       MysqlRequest request = _held.first;
-      Statement? statement = request.statement;
-      MysqlException? error = statement?.error;
-      if (statement != null && error == null && statement.id < 0) {
-        if (!statement.isAsked) _prepare(statement);
-        return;
+      Statement? statement = request.prepared;
+      if (!request.isUnsent && statement != null) {
+        request.error =
+            statement.error ??
+            (statement.id < 0 ? null : _wrongCount(statement, request));
+        if (request.error != null) {
+          request.isUnsent = true;
+        } else if (statement.id < 0) {
+          if (!statement.isAsked) _prepare(statement);
+          return;
+        }
       }
       _held.removeFirst();
       if (_changes(request)) _heldChanges--;
-      request.statement = null;
-      statement?.waiting--;
-      if (error == null) {
-        _send(request, statement);
-      } else {
-        left();
-        request.fail(error);
+      request
+        ..isHeld = false
+        ..prepared = null;
+      if (statement != null && --statement.waiting == 0 && !statement.isAsked) {
+        // its only request was cancelled
+        _statements.remove(statement.key);
+        _count--;
       }
+      if (!request.isUnsent) {
+        statement == null
+            ? command(Com.query, request.sql.bytes)
+            : _execute(request, statement);
+        engine.touch(this);
+      }
+      _expect(request);
     }
+  }
+
+  /// After an answer: what can go on now.
+  void _goOn() {
+    while (true) {
+      Reply? first = _next;
+      if (first is! MysqlRequest || !first.isUnsent) break;
+      _shift();
+      pop(first);
+      first.fail(first.error ?? engine.driver.cancelled());
+    }
+    if (holds && head == null) proceed();
+    _tryStop();
   }
 
   // ---- statements ----
 
+  /// the ones that this isolate used
   final Map<int, Statement> _statements = <int, Statement>{};
+
+  /// how many the server has, also the ones that are only in [moved]
+  int _count = 0;
   int _uses = 0;
 
   /// The statement for [request], from the cache or a new one.
@@ -146,153 +334,201 @@ final class MysqlConnection extends PoolConnection {
   // no error for it: it prepares the statement again by itself, with the old
   // types of the parameters.
   Statement _statementOf(MysqlRequest request) {
-    Sql sql = request.sql;
-    int schema = pool.schema;
+    Uint8List sql = request.sql.bytes;
     Uint8List tail = request.tail ?? MysqlRequest.scratch.out;
-    int at = ParamWriter.typesAt(request.count);
+    int from = ParamWriter.typesAt(request.count);
     int bytes = 2 * request.count;
-    int key = Statement.keyOf(sql, schema, tail, at, bytes);
+    int key = Statement.keyOf(
+      request.sql,
+      pool.schema.value,
+      tail,
+      from,
+      bytes,
+    );
     Statement? statement;
     while ((statement = _statements[key]) != null) {
-      if (statement!.isFor(sql, schema, tail, at, bytes)) break;
+      if (statement!.isFor(sql, tail, from, bytes)) break;
       key++; // another one with the same hash
     }
-    statement ??= _statements[key] = Statement(
-      key,
-      sql,
-      schema,
-      tail.sublist(at, at + bytes),
-    );
+    if (statement == null) {
+      Uint8List types = tail.sublist(from, from + bytes);
+      statement = _fromMoved(key, sql, types);
+      if (statement == null) {
+        // not one that is only in [moved]
+        while (_statements.containsKey(key) || (moved?.find(key) ?? -1) >= 0) {
+          key++;
+        }
+        statement = Statement(key, sql, types);
+        _count++;
+      }
+      _statements[statement.key] = statement;
+    }
     statement.used = ++_uses;
     return statement;
   }
 
+  /// One that another isolate prepared.
+  Statement? _fromMoved(int key, Uint8List sql, Uint8List types) {
+    MovedStatements? moved = this.moved;
+    if (moved == null) return null;
+    for (int at; (at = moved.find(key)) >= 0; key++) {
+      if (moved.isFor(at, sql, types)) {
+        return Statement.moved(key, sql, types, at, moved.name(at));
+      }
+    }
+    return null;
+  }
+
   void _prepare(Statement statement) {
-    statement
-      ..isAsked = true
-      ..at = Engine.instance.now;
-    command(Com.prepare, statement.sql.bytes);
-    expect(statement);
+    statement.isAsked = true;
+    command(Com.prepare, statement.sql);
+    _expect(statement);
+    // it can come after the answer to another one
+    engine.touch(this);
   }
 
   /// Closes the statements used longest ago while there are too many. One that
   /// a request waits for stays.
   // ponytail: a scan of the cache (32 by default), only while it is over
   void _evict() {
-    while (_statements.length > _settings.statements) {
+    while (_count > _settings.statements) {
       Statement? oldest;
       for (Statement s in _statements.values) {
         if (s.id < 0 || s.waiting > 0) continue;
         if (oldest == null || s.used < oldest.used) oldest = s;
       }
+      int least = oldest?.used ?? _uses + 1;
+      int found = oldest?.at ?? -1;
+      MovedStatements? moved = this.moved;
+      if (moved != null) {
+        for (int at = 0; at < moved.end; at = moved.next(at)) {
+          if (!moved.isLive(at) || moved.used(at) >= least) continue;
+          // it has a newer time here
+          if (_statements.containsKey(moved.key(at))) continue;
+          least = moved.used(at);
+          found = at;
+          oldest = Statement.moved(-1, _none, _none, at, moved.name(at));
+        }
+      }
       if (oldest == null) return;
-      _statements.remove(oldest.key);
       closeStatement(oldest.id);
+      if (found >= 0) moved!.remove(found);
+      if (identical(_statements[oldest.key], oldest)) {
+        _statements.remove(oldest.key);
+      }
+      _count--;
     }
   }
 
-  // ---- the end of a transaction, and of the work ----
+  static final Uint8List _none = Uint8List(0);
 
-  static final Sql _rollback = Sql.of('ROLLBACK');
-
-  @override
-  void rollback() {
-    ending = true;
-    command(Com.query, _rollback.bytes);
-    expect(Internal(endsTx: true)..at = Engine.instance.now);
-  }
+  // ---- streams and cancels ----
 
   @override
-  void freed() {
-    if (!_used || !_settings.reset) return;
-    _used = false;
-    // the server forgets them
-    _statements.clear();
-    packet(0, Uint8List.fromList(const <int>[Com.reset]));
-    expect(Internal()..at = Engine.instance.now);
-  }
+  void more(StopRequest request) => resume();
 
+  /// Ends [request] for the app, now or with the answer of the server. Also with
+  /// a KILL when [StopRequest.quiet]: in a transaction it ends only the query.
   @override
-  Uint8List get goodbye =>
-      Uint8List.fromList(const <int>[1, 0, 0, 0, Com.quit]);
-
-  @override
-  void dropped(Object error) {
-    PoolRequest? request = first;
-    while (request != null) {
-      // it can have run: see [write]
-      if (request is MysqlRequest && request.sql.isDdl) pool.schema++;
-      request = request.next;
-    }
-    while (_held.isNotEmpty) {
-      left();
-      _held.removeFirst().fail(error);
-    }
-  }
-
-  // ---- the login ----
-
-  /// A packet of the login. [end]: the end of the bytes that came.
-  void _greet(Uint8List b, int start, int stop, int end) {
-    _seq = _packets.seq;
-    Uint8List payload = Uint8List.sublistView(b, start, stop);
-    if (_greeted) {
-      Uint8List? answer = _login.answer(payload, safe: isSecure);
-      if (answer != null) return _reply(answer);
-      if (_login.ready) loggedIn();
+  void stopping(covariant MysqlStop request) {
+    request.list = null;
+    if (request.isHeld) {
+      request.isUnsent = true;
+      request.fail(engine.driver.cancelled());
       return;
     }
-    _greeted = true;
-    bool tls = _settings.usesTls;
-    _login.greet(payload, tls: tls);
-    if (!tls) return _reply(_login.response);
-    // It can come from someone in the middle: never read it as a packet.
-    if (_packets.next != end) {
-      throw MysqlException(
-        'dox_mysql_native: the server sent data before the TLS handshake',
-      );
+    // the rest of its rows must go
+    resume();
+    if (_settings.serverKill) {
+      _tryStop();
+    } else {
+      request.fail(engine.driver.cancelled());
     }
-    _seq = packet(_seq + 1, _login.sslRequest);
-    startTls();
+  }
+
+  static final Sql _nothing = Sql.of('DO 0');
+
+  /// Stops the first request when it is cancelled, and nothing else is on the
+  /// way: a KILL can come late, and would hit the next one. Else it runs to its
+  /// end.
+  void _tryStop() {
+    PoolRequest? first = head;
+    if (first is! MysqlStop || !first.cancelled || first.isOver) return;
+    if (first.next != null || first.after != null) return;
+    if (identical(_next, first)) sendCancel();
   }
 
   @override
-  void secured() => _reply(_login.response);
-
-  void _reply(Uint8List payload) {
-    _seq = packet(_seq + 1, payload);
-    Engine.instance.touch(this);
+  Future<void> stop() async {
+    bool isSent;
+    try {
+      isSent = await stopByKeeper();
+    } on Object {
+      // the connection ends now, but the app asked for this
+      PoolRequest? first = head;
+      if (first is MysqlStop && first.cancelled) {
+        first.error ??= engine.driver.cancelled();
+      }
+      rethrow;
+    }
+    if (state != PoolConnection.ready) return;
+    if (isSent) {
+      // The query can be over before the KILL: then the server keeps it for the
+      // next command, which is this one. All others wait until here.
+      _runInternal(Com.query, _nothing.bytes);
+      if (tx == 0) retire();
+      return;
+    }
+    // it runs on, and only its connection waits for it
+    PoolRequest? first = head;
+    if (first is MysqlStop && first.cancelled) {
+      first.fail(engine.driver.cancelled());
+    }
   }
 
   // ---- answers ----
 
   @override
-  int needOf(Uint8List b, int at, int end) => _packets.need(b, at, end);
+  int needOf(ByteData d, int rest) => _packets.need(d, rest);
 
   @override
-  int read(Uint8List b, ByteData d, int at, int end) {
+  void replies(Uint8List b, ByteData d, int end) {
     Packets packets = _packets;
     try {
       while (packets.read(b, at, end)) {
         int start = packets.start;
         int stop = packets.end;
+        // before the work: after a bad value the loop goes on behind it
         at = packets.next;
-        if (state == PoolConnection.ready) {
-          PoolRequest? request = first;
-          if (request is MysqlRequest) {
-            _answer(request, b, d, start, stop);
-          } else {
-            _answerOther(request, b, start, stop);
-          }
+        Reply? reply = _next;
+        if (reply is MysqlRequest) {
+          _answer(reply, b, d, start, stop);
         } else {
-          _greet(b, start, stop, end);
-          if (state == PoolConnection.shaking) break;
+          _answerOther(reply, b, start, stop);
         }
+        // the listener of a stream can do anything
+        if (paused || state != PoolConnection.ready) return;
       }
     } on MysqlException catch (e) {
       throw Broken(e);
     }
-    return at;
+    if (_isUsed && _next == null && load == 0 && tx == 0) _reset();
+  }
+
+  /// It is free: the next user gets a new session.
+  void _reset() {
+    _isUsed = false;
+    if (!_settings.reset) return;
+    // the server forgets them
+    _statements.clear();
+    _count = 0;
+    MovedStatements? moved = this.moved;
+    if (moved != null) {
+      for (int at = 0; at < moved.end; at = moved.next(at)) {
+        moved.remove(at);
+      }
+    }
+    _runInternal(Com.reset, _none);
   }
 
   // The steps of the answer to a query.
@@ -309,12 +545,6 @@ final class MysqlConnection extends PoolConnection {
   int _left = 0;
   final ColumnReader _reader = ColumnReader();
 
-  /// The rows of the first result. Null: they are dropped.
-  RowList? _list;
-  MysqlException? _error;
-  int _affected = 0;
-  int _insertId = 0;
-
   /// One packet of the answer to [request].
   void _answer(
     MysqlRequest request,
@@ -330,28 +560,14 @@ final class MysqlConnection extends PoolConnection {
         return _ok(request, b, start, stop);
       }
       if (first == 0xFF) return _failed(request, b, start, stop);
-      RowList? list = _list;
-      if (list == null) return;
-      bool binary = request.count > 0;
-      if (binary && first != 0) throw badPacket();
-      try {
-        list.add(b, d, start, stop, binary);
-      } on MysqlException {
-        rethrow;
-      } on Object catch (e) {
-        // only this request fails, and its other rows are dropped
-        _error ??= MysqlException('bad result: $e');
-        _list = null;
-      }
+      // the next results are read and dropped
+      if (_isFirst) _row(request, b, d, start, stop);
       return;
     }
     if (_step == _columns) {
       if (_isFirst && request.wantsRows) {
         Columns? columns = _reader.add(b, d, start, stop);
-        if (columns != null) {
-          request.sql.columns = columns;
-          _list = RowList(columns, request.fast);
-        }
+        if (columns != null) request.takes(request.sql.columns = columns);
       }
       if (--_left == 0) _step = _rows;
       return;
@@ -364,7 +580,39 @@ final class MysqlConnection extends PoolConnection {
     _left = count;
     _step = _columns;
     if (_isFirst && request.wantsRows) {
-      _reader.start(count, request.sql.columns, _login.maria);
+      _reader.start(count, request.sql.columns, _maria);
+    }
+  }
+
+  void _row(
+    MysqlRequest request,
+    Uint8List b,
+    ByteData d,
+    int start,
+    int stop,
+  ) {
+    RowList? list = request.list;
+    if (list == null) {
+      if (request is MysqlRelay && !request.keep(b, start, stop)) pause();
+      return;
+    }
+    bool binary = request.count > 0;
+    if (binary && b[start] != 0) throw badPacket();
+    try {
+      list.add(b, d, start, stop, binary);
+    } on MysqlException {
+      rethrow;
+    } on Object catch (e) {
+      // only this request fails, and its other rows are dropped
+      MysqlException error = MysqlException('bad result: $e');
+      request
+        ..error = error
+        ..list = null;
+      if (request.chunk > 0) (request as MysqlStop).isBad(error);
+      return;
+    }
+    if (list.length == request.chunk && !(request as MysqlStop).give()) {
+      pause();
     }
   }
 
@@ -373,64 +621,67 @@ final class MysqlConnection extends PoolConnection {
     OkPacket ok = OkPacket(b, start, stop);
     if (_isFirst) {
       _isFirst = false;
-      _affected = ok.affected;
-      _insertId = ok.insertId;
+      request
+        ..affected = ok.affected
+        ..insertId = ok.insertId;
     }
     _step = _head;
-    if (!ok.more) return _done(request);
-    // the next results are read and dropped
-    if (_list != null) {
-      _firstRows = _list;
-      _list = null;
-    }
+    if (!ok.more) _done(request);
   }
 
-  /// [_list] while more results come
-  RowList? _firstRows;
-
   void _failed(MysqlRequest request, Uint8List b, int start, int stop) {
-    _error ??= errorOf(b, start, stop);
+    request.error ??= errorOf(b, start, stop);
     _done(request);
   }
 
+  static final Uint8List _rollback = MysqlRequest.sqlOf(PoolRequest.isRollback)
+      .bytes;
+
   /// The answer to [request] is all there.
   void _done(MysqlRequest request) {
-    RowList? list = _list ?? _firstRows;
-    MysqlException? error = _error;
-    _list = _firstRows = null;
-    _error = null;
     _isFirst = true;
     _step = _head;
-    if (request.sql.isDdl) pool.schema++;
-    answered();
-    if (request.kind == MysqlRequest.isEnd) ending = false;
-    if (error != null) {
-      request.fail(error);
-      if (request.kind == MysqlRequest.isBegin) Engine.instance.forget(this);
+    _shift();
+    pop(request);
+    Object? error = request.error;
+    if (request.isEnd) {
       // a failed COMMIT: nothing may stay open
-      if (request.kind == MysqlRequest.isEnd) rollback();
-      return;
+      if (error != null) _runInternal(Com.query, _rollback);
+      reserve(false);
+    } else if (request.sql.isDdl) {
+      pool.schemaChanged();
     }
-    if (request.kind == MysqlRequest.isBegin) _insertId = tx;
-    request.complete(
-      list?.take(_affected, _insertId) ??
-          RowList.none(_affected, _insertId, request.fast),
-    );
+    if (error == null) {
+      request.complete();
+    } else {
+      // a failed begin: no transaction on this connection
+      if (request.kind == PoolRequest.isBegin && tx == request.tx) {
+        engine.forget(this);
+      }
+      request.fail(error, request.stack);
+    }
+    _goOn();
   }
 
   /// The answer to a PREPARE or to a command of the driver itself.
-  void _answerOther(PoolRequest? request, Uint8List b, int start, int stop) {
+  void _answerOther(Reply? reply, Uint8List b, int start, int stop) {
     if (start == stop) throw badPacket();
-    if (request == null) {
+    if (reply is Statement) return _prepared(reply, b, start, stop);
+    if (reply is! Internal) {
       // eg. the server closes a connection that nobody used
       if (b[start] == 0xFF) throw errorOf(b, start, stop);
       throw MysqlException('dox_mysql_native: an answer for no command');
     }
-    if (request is Statement) return _prepared(request, b, start, stop);
-    // OK or an error, which changes nothing here
-    if (b[start] != 0x00 && b[start] != 0xFF) throw badPacket();
-    answered();
-    if (request is Internal && request.endsTx) ending = false;
+    ServerName? name = reply.name;
+    if (name != null) {
+      if (!name.read(b, start, stop)) return;
+      tellKey(KillKey.of(_login.thread, name.value));
+    } else if (b[start] != 0x00 && b[start] != 0xFF) {
+      // OK or an error, which changes nothing here
+      throw badPacket();
+    }
+    _shift();
+    _goOn();
   }
 
   void _prepared(Statement statement, Uint8List b, int start, int stop) {
@@ -439,17 +690,21 @@ final class MysqlConnection extends PoolConnection {
     } else if (b[start] == 0xFF) {
       statement.error = errorOf(b, start, stop);
       _statements.remove(statement.key);
+      _count--;
     } else {
       Fields f = Fields(b, start, stop);
       if (f.u8() != 0x00) throw badPacket();
-      statement.id = f.u32();
+      int id = f.u32();
       int columns = f.u16();
-      statement.count = f.u16();
-      statement.skip = columns + statement.count;
+      statement
+        ..id = id
+        ..count = f.u16()
+        ..skip = columns + statement.count;
       if (statement.skip > 0) return;
     }
-    answered();
+    _shift();
     _release();
     _evict();
+    _goOn();
   }
 }

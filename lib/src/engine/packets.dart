@@ -109,16 +109,16 @@ final class Packets {
     return true;
   }
 
-  /// The bytes of the packet at [at] that are known to come: up to the end of
-  /// its last part with a head in the buffer.
-  int need(Uint8List b, int at, int to) {
-    int p = at;
-    while (to - p >= 4) {
-      int len = b[p] | b[p + 1] << 8 | b[p + 2] << 16;
+  /// The bytes of the packet at the start of [d] that are known to come: up to
+  /// the end of its last part with a head in the first [rest] bytes.
+  int need(ByteData d, int rest) {
+    int p = 0;
+    while (rest - p >= 4) {
+      int len = d.getUint32(p, Endian.little) & 0xFFFFFF;
       p += 4 + len;
-      if (len < full) return p - at;
+      if (len < full) return p;
     }
-    return p + 4 - at;
+    return p + 4;
   }
 }
 

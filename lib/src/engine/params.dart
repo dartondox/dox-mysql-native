@@ -1,84 +1,44 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dox_io/pool.dart' show OutBuffer;
 import 'package:dox_mysql_native/src/engine/packets.dart';
 
-/// A buffer that grows, for the packets to the server.
-base class OutBuffer {
-  OutBuffer([int size = _size]) : out = Uint8List(size);
-
-  static const int _size = 1 << 14;
-
-  /// An empty buffer that is bigger than this is freed.
-  static const int _big = 1 << 18;
-
-  Uint8List out;
-  late ByteData data = ByteData.sublistView(out);
-
-  /// The bytes in [out] that are used.
-  int len = 0;
-
-  /// Empty again.
-  void reset() {
-    len = 0;
-    if (out.length > _big) {
-      out = Uint8List(_size);
-      data = ByteData.sublistView(out);
-    }
-  }
-
-  /// Makes room for [extra] more bytes.
-  void room(int extra) {
-    int need = len + extra;
-    if (need <= out.length) return;
-    int size = out.length * 2;
-    while (size < need) {
-      size *= 2;
-    }
-    out = Uint8List(size)..setRange(0, len, out);
-    data = ByteData.sublistView(out);
-  }
-
+/// Writes packets to a buffer.
+base mixin PacketWriter on OutBuffer {
   void u8(int v) {
-    room(1);
+    ensure(1);
     out[len++] = v;
   }
 
   void u32(int v) {
-    room(4);
-    data.setUint32(len, v, Endian.little);
+    ensure(4);
+    outData.setUint32(len, v, Endian.little);
     len += 4;
-  }
-
-  void bytes(Uint8List b, [int from = 0, int? to]) {
-    int n = (to ?? b.length) - from;
-    room(n);
-    out.setRange(len, len + n, b, from);
-    len += n;
   }
 
   /// A length-encoded number.
   void lenenc(int v) {
-    room(9);
+    ensure(9);
     if (v >= 0 && v < 0xFB) {
       out[len++] = v;
     } else if (v >= 0 && v < 1 << 16) {
       out[len] = 0xFC;
-      data.setUint16(len + 1, v, Endian.little);
+      outData.setUint16(len + 1, v, Endian.little);
       len += 3;
     } else if (v >= 0 && v < 1 << 24) {
-      data.setUint32(len, 0xFD | v << 8, Endian.little);
+      outData.setUint32(len, 0xFD | v << 8, Endian.little);
       len += 4;
     } else {
       out[len] = 0xFE;
-      data.setUint64(len + 1, v, Endian.little);
+      outData.setUint64(len + 1, v, Endian.little);
       len += 9;
     }
   }
 
   /// Starts a packet. Give the returned place to [endPacket].
   int startPacket() {
-    room(4);
+    ensure(4);
     len += 4;
     return len - 4;
   }
@@ -91,7 +51,7 @@ base class OutBuffer {
     int parts = size ~/ full;
     if (parts > 0) {
       // make room for the heads: the last part moves first
-      room(4 * parts);
+      ensure(4 * parts);
       for (int i = parts; i > 0; i--) {
         int from = at + 4 + i * full;
         int n = i == parts ? size - i * full : full;
@@ -101,7 +61,7 @@ base class OutBuffer {
     }
     for (int i = 0; i <= parts; i++) {
       int n = i == parts ? size - i * full : full;
-      data.setUint32(
+      outData.setUint32(
         at + i * (full + 4),
         n | ((seq + i) & 0xFF) << 24,
         Endian.little,
@@ -133,23 +93,32 @@ base class OutBuffer {
     endPacket(at, 0);
   }
 
-  /// COM_STMT_EXECUTE. [tail] from [from] to [to] is from a [ParamWriter].
-  void execute(int id, Uint8List tail, int from, int to) {
+  /// COM_STMT_EXECUTE. The first [size] bytes of [tail] are of a [ParamWriter].
+  void execute(int id, Uint8List tail, int size) {
     int at = startPacket();
-    room(10 + to - from);
+    ensure(10 + size);
     out[len] = Com.execute;
-    data.setUint32(len + 1, id, Endian.little);
+    outData.setUint32(len + 1, id, Endian.little);
     out[len + 5] = 0; // no cursor
-    data.setUint32(len + 6, 1, Endian.little); // iteration count
+    outData.setUint32(len + 6, 1, Endian.little); // iteration count
     len += 10;
-    bytes(tail, from, to);
+    out.setRange(len, len + size, tail);
+    len += size;
     endPacket(at, 0);
   }
 }
 
+/// A buffer for packets that belong to no connection of a pool.
+final class PacketBuffer extends OutBuffer with PacketWriter {
+  PacketBuffer([super.size]);
+
+  /// a copy of the bytes
+  Uint8List take() => out.sublist(0, len);
+}
+
 /// Writes the parameters of a query as the end of its COM_STMT_EXECUTE: the
 /// NULL bits, a 1, the types and the values. No parameters: no bytes.
-final class ParamWriter extends OutBuffer {
+final class ParamWriter extends OutBuffer with PacketWriter {
   /// the wire types that it sends
   static const int _null = 6;
   static const int _long = 8;
@@ -166,7 +135,7 @@ final class ParamWriter extends OutBuffer {
     if (count == 0) return;
     int types = typesAt(count);
     int head = types + 2 * count;
-    room(head);
+    ensure(head);
     out.fillRange(0, head, 0);
     out[types - 1] = 1; // the types follow
     len = head;
@@ -186,8 +155,8 @@ final class ParamWriter extends OutBuffer {
         _int(v ? 1 : 0);
         type = _long;
       } else if (v is double) {
-        room(8);
-        data.setFloat64(len, v, Endian.little);
+        ensure(8);
+        outData.setFloat64(len, v, Endian.little);
         len += 8;
         type = _double;
       } else {
@@ -207,8 +176,8 @@ final class ParamWriter extends OutBuffer {
   }
 
   void _int(int v) {
-    room(8);
-    data.setInt64(len, v, Endian.little);
+    ensure(8);
+    outData.setInt64(len, v, Endian.little);
     len += 8;
   }
 
@@ -222,7 +191,7 @@ final class ParamWriter extends OutBuffer {
     int start = len;
     int n = s.length;
     lenenc(n);
-    room(n);
+    ensure(n);
     Uint8List o = out;
     int at = len;
     for (int i = 0; i < n; i++) {

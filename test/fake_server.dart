@@ -7,14 +7,14 @@ import 'package:dox_mysql_native/src/engine/params.dart';
 
 /// One packet, in parts when it is big.
 Uint8List frame(int seq, List<int> payload) {
-  OutBuffer out = OutBuffer(payload.length + 16)
+  PacketBuffer out = PacketBuffer(payload.length + 16)
     ..packet(seq, Uint8List.fromList(payload));
   return out.out.sublist(0, out.len);
 }
 
 /// a length and the bytes
 List<int> lenenc(List<int> b) {
-  OutBuffer out = OutBuffer()..lenenc(b.length);
+  PacketBuffer out = PacketBuffer()..lenenc(b.length);
   return <int>[...out.out.sublist(0, out.len), ...b];
 }
 
@@ -72,6 +72,13 @@ final class FakeServer {
   /// Changes the bytes of an answer. An empty list closes the connection.
   List<int> Function(Uint8List wire) onWire = (Uint8List wire) => wire;
 
+  /// What it says for the question of the driver who it is, which is not in
+  /// [commands]. Each client can get another name.
+  String Function() name = () => 'one';
+
+  /// how often it was asked
+  int names = 0;
+
   /// the commands of all clients: the byte and the rest as text
   final List<String> commands = <String>[];
 
@@ -122,10 +129,17 @@ final class FakeServer {
       if (!await onLogin(client, login)) return;
       while (true) {
         Uint8List payload = await client.next();
-        commands.add(String.fromCharCodes(payload));
+        String text = String.fromCharCodes(payload);
+        if (text.substring(1) == 'SELECT @@server_uuid') {
+          names++;
+          client.answer(oneText(name().codeUnits));
+          continue;
+        }
+        commands.add(text);
         if (payload[0] == Com.quit) return client.close();
         if (payload[0] == Com.close) continue;
         List<List<int>>? answer = onCommand(payload[0], payload);
+        client.isHeld = answer == null;
         if (answer == null) continue;
         BytesBuilder wire = BytesBuilder();
         for (int i = 0; i < answer.length; i++) {
@@ -137,7 +151,8 @@ final class FakeServer {
         if (changed.isEmpty) return client.close();
       }
     } on Object {
-      client.close(); // the client left
+      // The client left. A server at work does not see that.
+      if (!client.isHeld) client.close();
     }
   }
 }
@@ -149,6 +164,9 @@ final class FakeClient {
   }
 
   Socket socket;
+
+  /// its last command has no answer
+  bool isHeld = false;
   StreamSubscription<Uint8List>? _reads;
   final BytesBuilder _bytes = BytesBuilder();
   Completer<void>? _more;
@@ -196,6 +214,13 @@ final class FakeClient {
 
   void send(List<int> payload) => socket.add(frame(++_seq, payload));
 
+  /// The answer to a command.
+  void answer(List<List<int>> packets) {
+    for (int i = 0; i < packets.length; i++) {
+      socket.add(frame(i + 1, packets[i]));
+    }
+  }
+
   Future<void> secure(SecurityContext context) async {
     Uint8List early = _bytes.takeBytes();
     _reads!.pause();
@@ -208,4 +233,80 @@ final class FakeClient {
   }
 
   void close() => socket.destroy();
+}
+
+/// Between the driver and a real server, with no TLS. It writes down when each
+/// connection opens and ends at the server, so a moment with too many can not be
+/// missed.
+final class CountingProxy {
+  CountingProxy._(this._server, this._host, this._to) {
+    _server.listen(_forward);
+  }
+
+  final ServerSocket _server;
+  final String _host;
+  final int _to;
+
+  /// in their order: a connection, and if it opened
+  final List<(Object, bool)> _changes = <(Object, bool)>[];
+
+  /// the ones that sent a KILL: they are not of the pool
+  final Set<Object> _kills = <Object>{};
+
+  int get port => _server.port;
+
+  int get kills => _kills.length;
+
+  /// all connections of the pool
+  int get all =>
+      _changes.where(((Object, bool) c) => c.$2).length - _kills.length;
+
+  int get open =>
+      _changes.fold(0, (int n, (Object, bool) c) => n + (c.$2 ? 1 : -1));
+
+  /// The most connections of the pool at one time.
+  int get most {
+    int now = 0;
+    int most = 0;
+    for (var (Object client, bool opens) in _changes) {
+      if (_kills.contains(client)) continue;
+      now += opens ? 1 : -1;
+      if (now > most) most = now;
+    }
+    return most;
+  }
+
+  static Future<CountingProxy> start(String host, int to) async =>
+      CountingProxy._(await ServerSocket.bind('127.0.0.1', 0), host, to);
+
+  Future<void> stop() => _server.close();
+
+  Future<void> _forward(Socket client) async {
+    client
+      ..setOption(SocketOption.tcpNoDelay, true)
+      ..done.ignore();
+    Socket server = await Socket.connect(_host, _to);
+    _changes.add((client, true));
+    server
+      ..setOption(SocketOption.tcpNoDelay, true)
+      ..done.ignore();
+    client.listen(
+      (Uint8List b) {
+        if (String.fromCharCodes(b).contains('\x03KILL ')) _kills.add(client);
+        server.add(b);
+      },
+      onError: (Object _) {},
+      onDone: server.close,
+    );
+    server.listen(
+      client.add,
+      onError: (Object _) {},
+      onDone: () {
+        // before the driver can see it
+        _changes.add((client, false));
+        client.destroy();
+        server.destroy();
+      },
+    );
+  }
 }

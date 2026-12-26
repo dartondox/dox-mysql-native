@@ -9,7 +9,7 @@ Uint8List _bytes(List<int> b) => Uint8List.fromList(b);
 
 /// One packet with parts of [full] bytes.
 Uint8List _packet(int seq, List<int> payload, int full) {
-  OutBuffer out = OutBuffer(4);
+  PacketBuffer out = PacketBuffer(4);
   int at = out.startPacket();
   out
     ..bytes(_bytes(payload))
@@ -28,8 +28,8 @@ void main() {
       for (int to = 0; to < 7; to++) {
         expect(p.read(b, 0, to), isFalse, reason: '$to bytes');
       }
-      expect(p.need(b, 0, 2), 4);
-      expect(p.need(b, 0, 5), 7);
+      expect(p.need(ByteData.sublistView(b), 2), 4);
+      expect(p.need(ByteData.sublistView(b), 5), 7);
     });
 
     test('split and joined, with other bytes around, for each length', () {
@@ -46,7 +46,7 @@ void main() {
           expect(p.read(b, 2, to), isFalse);
         }
         expect(b, <int>[9, 9, ...wire, 7, 7]);
-        expect(p.need(b, 2, b.length - 2), wire.length);
+        expect(p.need(ByteData.sublistView(b, 2), wire.length), wire.length);
         expect(p.read(b, 2, b.length), isTrue);
         expect(b.sublist(p.start, p.end), payload);
         expect(p.next, 2 + wire.length);
@@ -96,7 +96,7 @@ void main() {
 
   test('length-encoded numbers', () {
     for (int v in <int>[0, 250, 251, 65535, 65536, 0xFFFFFF, 1 << 24, -1]) {
-      OutBuffer out = OutBuffer()..lenenc(v);
+      PacketBuffer out = PacketBuffer()..lenenc(v);
       Fields f = Fields(out.out, 0, out.len);
       expect(f.lenenc(), v);
       expect(f.left, 0);

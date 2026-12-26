@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dox_io/pool.dart' show MovedStatements;
 import 'package:dox_mysql_native/src/engine/ddl.dart';
-import 'package:dox_mysql_native/src/engine/pool/request.dart';
+import 'package:dox_mysql_native/src/engine/request.dart' show Reply;
 import 'package:dox_mysql_native/src/engine/values.dart';
 import 'package:dox_mysql_native/src/exceptions.dart';
 
@@ -48,20 +49,31 @@ final class Sql {
 
 /// A prepared statement of one connection. It is also what waits for the answer
 /// of its COM_STMT_PREPARE.
-final class Statement extends PoolRequest {
-  Statement(this.key, this.sql, this.schema, this.types);
+final class Statement with Reply {
+  Statement(this.key, this.sql, this.types);
+
+  /// One that another isolate prepared: its place in the [MovedStatements],
+  /// and the [name] of the record there.
+  Statement.moved(this.key, this.sql, this.types, this.at, Uint8List name)
+    : isAsked = true,
+      id = _data(name).getUint32(0),
+      count = _data(name).getUint16(4);
+
+  static ByteData _data(Uint8List b) => ByteData.sublistView(b);
 
   final int key;
-  final Sql sql;
 
-  /// the count of schema changes when it was made
-  final int schema;
+  /// in UTF-8
+  Uint8List sql;
 
   /// The types of its parameters, 2 bytes each. The server keeps the types of
   /// the first EXECUTE: a later text for a parameter that was a number is
   /// compared as a number ('zzz' = 0). So each set of types has its own
   /// statement.
   final Uint8List types;
+
+  /// see [Statement.moved], -1 for one of this isolate
+  int at = -1;
 
   /// its PREPARE was sent
   bool isAsked = false;
@@ -84,17 +96,13 @@ final class Statement extends PoolRequest {
   /// when it was used last (a counter)
   int used = 0;
 
-  @override
-  bool get isInternal => true;
-
-  @override
-  void fail(Object error) {}
-
-  /// It fits a request with the [bytes] of types in [tail] at [at].
-  bool isFor(Sql sql, int schema, Uint8List tail, int at, int bytes) {
-    if (schema != this.schema || bytes != types.length) return false;
-    if (!identical(sql, this.sql) && !_same(sql.bytes, this.sql.bytes)) {
-      return false;
+  /// It fits a request for [sql] with these bytes of types in [tail] at [at].
+  bool isFor(Uint8List sql, Uint8List tail, int at, int bytes) {
+    if (bytes != types.length) return false;
+    if (!identical(sql, this.sql)) {
+      if (!_same(sql, this.sql)) return false;
+      // the next check needs no bytes
+      this.sql = sql;
     }
     for (int i = 0; i < bytes; i++) {
       if (tail[at + i] != types[i]) return false;
@@ -110,7 +118,23 @@ final class Statement extends PoolRequest {
     return true;
   }
 
-  /// The place in the cache of a connection.
+  /// For the next isolate, see [MovedStatements.record].
+  Uint8List get record {
+    ByteData name = ByteData(6)
+      ..setUint32(0, id)
+      ..setUint16(4, count);
+    return MovedStatements.record(
+      key,
+      used,
+      sql,
+      types,
+      Uint8List.sublistView(name),
+      Uint8List(0),
+    );
+  }
+
+  /// The place in the cache of a connection. After a change of [schema] it is
+  /// another one, so the statement is prepared again.
   static int keyOf(Sql sql, int schema, Uint8List tail, int at, int bytes) =>
       Sql.hashOf(tail, at, at + bytes, sql.hash ^ schema * 0x9e3779b97f4a7c15);
 }

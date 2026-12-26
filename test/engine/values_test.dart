@@ -11,7 +11,7 @@ const int _enum = 256;
 
 /// a length and the bytes
 List<int> _str(List<int> b) {
-  OutBuffer out = OutBuffer()..lenenc(b.length);
+  PacketBuffer out = PacketBuffer()..lenenc(b.length);
   return <int>[...out.out.sublist(0, out.len), ...b];
 }
 

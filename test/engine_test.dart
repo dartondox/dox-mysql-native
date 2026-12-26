@@ -322,7 +322,7 @@ void main() {
       );
       check(
         file('no_der', '${begin}AAAA$end'),
-        'TLS: ssl_ca PATH has a bad certificate',
+        'TLS: ssl_ca PATH is not a valid PEM file: ',
       );
       expect(
         () =>
@@ -370,6 +370,9 @@ void main() {
         ..onLogin = (FakeClient client, Uint8List login) async {
           client.send(ok);
           client.socket.setOption(SocketOption.tcpNoDelay, true);
+          // first the question for the name of the server
+          await client.next();
+          client.answer(oneText('one'.codeUnits));
           await client.next();
           BytesBuilder wire = BytesBuilder();
           List<List<int>> answer = oneText('slow'.codeUnits);
@@ -755,15 +758,215 @@ void main() {
     });
   });
 
+  group('cancels', () {
+    /// `H...` has no answer until a KILL.
+    List<List<int>>? holds(int command, Uint8List payload) {
+      String text = String.fromCharCodes(payload, 1);
+      if (text.startsWith('KILL')) {
+        for (FakeClient client in server.clients) {
+          if (!client.isHeld) continue;
+          client
+            ..isHeld = false
+            ..answer(<List<int>>[error(1317, 'stopped')]);
+          if (!text.startsWith('KILL QUERY')) client.close();
+        }
+        return <List<int>>[ok];
+      }
+      return text.startsWith('H') ? null : <List<int>>[ok];
+    }
+
+    setUp(() => server.onCommand = holds);
+
+    List<String> sent() => <String>[
+      for (String c in server.commands)
+        if (c.length > 1) c.substring(1),
+    ];
+
+    Future<void> until(bool Function() isSo) async {
+      for (int i = 0; i < 200 && !isSo(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(isSo(), isTrue);
+    }
+
+    Matcher cancelled = throwsA(isA<MysqlQueryCancelledException>());
+
+    for (bool tls in <bool>[false, true]) {
+      test('a KILL QUERY, and the connection closes, TLS: $tls', () async {
+        if (tls) {
+          _Certificates certificates = _Certificates();
+          addTearDown(certificates.delete);
+          server.tls = certificates.server;
+        }
+        MysqlNativePool pool = open(
+          'pool_max=1${tls ? '&require_ssl=true&verify_ca=false' : ''}',
+        );
+        MysqlCancelToken token = MysqlCancelToken();
+        Future<MysqlNativeResult> slow = pool.query('H', cancelToken: token);
+        await until(() => sent().contains('H'));
+        token.cancel();
+        await expectLater(slow.timeout(_soon), cancelled);
+        await pool.query('NEXT').timeout(_soon);
+        expect(sent(), containsAllInOrder(<String>['H', 'KILL QUERY 7']));
+        expect(sent().last, 'NEXT');
+        // the killed one, the one with the KILL, and a new one
+        expect(server.clients, hasLength(3));
+      });
+    }
+
+    test('in a transaction an empty command takes a late KILL', () async {
+      MysqlNativePool pool = open('pool_max=1');
+      int tx = await pool.begin();
+      MysqlCancelToken token = MysqlCancelToken();
+      Future<MysqlNativeResult> slow = pool.query(
+        'H',
+        transaction: tx,
+        cancelToken: token,
+      );
+      await until(() => sent().contains('H'));
+      token.cancel();
+      // it waits for the end of the KILL
+      Future<MysqlNativeResult> next = pool.query('NEXT', transaction: tx);
+      await expectLater(slow.timeout(_soon), cancelled);
+      await next.timeout(_soon);
+      await pool.commit(tx).timeout(_soon);
+      expect(sent(), <String>[
+        ...<String>['START TRANSACTION', 'H', 'KILL QUERY 7'],
+        ...<String>['DO 0', 'NEXT', 'COMMIT'],
+      ]);
+    });
+
+    test('no KILL while others wait on the connection', () async {
+      server.onCommand = (int command, Uint8List payload) => null;
+      MysqlNativePool pool = open('pool_max=1');
+      MysqlCancelToken token = MysqlCancelToken();
+      Future<MysqlNativeResult> slow = pool.query('A', cancelToken: token);
+      Future<MysqlNativeResult> other = pool.query('B');
+      await until(() => sent().length == 2);
+      token.cancel();
+      Future<void> fails = expectLater(slow.timeout(_soon), cancelled);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      server.clients.single
+        ..answer(<List<int>>[ok])
+        ..answer(<List<int>>[ok]);
+      await fails;
+      await other.timeout(_soon);
+      expect(sent(), <String>['A', 'B']);
+    });
+
+    test('a query that waits for its statement is never sent', () async {
+      server.onCommand = (int command, Uint8List payload) =>
+          command == Com.prepare ? null : statements(command, payload);
+      MysqlNativePool pool = open('pool_max=1');
+      MysqlCancelToken token = MysqlCancelToken();
+      List<Object?> one = <Object?>[1];
+      Future<MysqlNativeResult> first = pool.query(
+        'S ?',
+        parameters: one,
+        cancelToken: token,
+      );
+      Future<MysqlNativeResult> second = pool.query('S ?', parameters: one);
+      await until(() => server.commands.length == 1);
+      token.cancel();
+      await expectLater(first.timeout(_soon), cancelled);
+      server.clients.single.answer(<List<int>>[
+        <int>[0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+        column('c', 253),
+      ]);
+      expect((await second.timeout(_soon)).rows, hasLength(1));
+      expect(
+        <int>[for (String c in server.commands) c.codeUnitAt(0)],
+        <int>[Com.prepare, Com.execute],
+      );
+    });
+
+    test('a query over its time is stopped with KILL', () async {
+      MysqlNativePool pool = open('pool_max=1&request_timeout_ms=300');
+      await expectLater(
+        pool.query('H').timeout(_soon),
+        _fails('timeout, no answer in 300 ms'),
+      );
+      await until(() => sent().contains('KILL 7'));
+    });
+
+    for (bool refused in <bool>[false, true]) {
+      test('a KILL with no answer or an error, refused: $refused', () async {
+        server.onCommand = (int command, Uint8List payload) {
+          String text = String.fromCharCodes(payload, 1);
+          if (!text.startsWith('KILL')) return holds(command, payload);
+          return <List<int>>[if (refused) error(1095, 'not the owner')];
+        };
+        MysqlNativePool pool = open('pool_max=1');
+        MysqlCancelToken token = MysqlCancelToken();
+        Future<MysqlNativeResult> slow = pool.query('H', cancelToken: token);
+        await until(() => sent().contains('H'));
+        token.cancel();
+        await expectLater(slow.timeout(_soon), cancelled);
+        // the end of the query that no KILL stopped
+        if (refused) server.clients.first.answer(<List<int>>[ok]);
+        await pool.query('NEXT').timeout(_soon);
+        // Refused: no KILL comes, so the first connection goes on. Else a late
+        // one could hit the next query there.
+        expect(server.clients.length, refused ? 2 : greaterThan(2));
+      });
+    }
+
+    test('with server_kill=false it asks for no name, and no KILL', () async {
+      MysqlNativePool pool = open('pool_max=1&server_kill=false');
+      MysqlCancelToken token = MysqlCancelToken();
+      Future<MysqlNativeResult> slow = pool.query('H', cancelToken: token);
+      await until(() => sent().contains('H'));
+      token.cancel();
+      await expectLater(slow.timeout(_soon), cancelled);
+      expect((server.names, server.clients.length), (0, 1));
+    });
+
+    test('a kill connection with too many bytes ends', () async {
+      server.name = () => server.names == 1 ? 'one' : 'x' * 100000;
+      MysqlNativePool pool = open('pool_max=1');
+      MysqlCancelToken token = MysqlCancelToken();
+      Future<MysqlNativeResult> slow = pool.query('H', cancelToken: token);
+      await until(() => sent().contains('H'));
+      token.cancel();
+      await expectLater(slow.timeout(_soon), cancelled);
+      expect(sent(), <String>['H']);
+    });
+
+    test('the listener of a stream is at most one chunk behind', () async {
+      server.onCommand = (int command, Uint8List payload) => <List<int>>[
+        <int>[1],
+        column('t', 253),
+        for (int i = 0; i < 10; i++) lenenc('$i'.codeUnits),
+        endOfRows,
+      ];
+      MysqlNativePool pool = open('pool_max=1');
+      List<int> sizes = <int>[];
+      Completer<void> done = Completer<void>();
+      late StreamSubscription<MysqlNativeResult> listener;
+      listener = pool.stream('x', chunkSize: 3).listen((MysqlNativeResult r) {
+        sizes.add(r.rows.length);
+        listener.pause(Future<void>.delayed(const Duration(milliseconds: 20)));
+      }, onDone: done.complete);
+      await done.future.timeout(_soon);
+      expect(sizes, <int>[3, 3, 3, 1]);
+      await pool.query('y').timeout(_soon);
+      expect(server.clients, hasLength(1));
+    });
+  });
+
   test('a timeout fails all requests of the connection', () async {
-    server.onCommand = (int command, Uint8List payload) =>
-        server.clients.length == 1 ? null : <List<int>>[ok];
+    server.onCommand = (int command, Uint8List payload) {
+      if (server.clients.length == 1) return null;
+      server.clients.first.close();
+      return <List<int>>[ok];
+    };
     MysqlNativePool pool = open('pool_max=1&request_timeout_ms=300');
     await Future.wait(<Future<void>>[
       expectLater(pool.query('H'), _fails('timeout, no answer in 300 ms')),
       expectLater(pool.query('x'), _fails('timeout, no answer in 300 ms')),
     ]).timeout(_soon);
     await pool.query('y').timeout(_soon);
-    expect(server.clients, hasLength(2));
+    // the first one, the one with the KILL, and a new one
+    expect(server.clients, hasLength(3));
   });
 }

@@ -3,7 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dox_io/libc.dart' as c;
-import 'package:dox_mysql_native/src/engine/pool/driver.dart';
+import 'package:dox_io/pool.dart';
+import 'package:dox_mysql_native/src/engine/login.dart';
 
 /// What a `mysql://user:password@host:port/database?options` URL says.
 final class MysqlSettings extends PoolSettings {
@@ -96,8 +97,20 @@ final class MysqlSettings extends PoolSettings {
   @override
   bool get anyName => !verifyName;
 
+  /// The login of one connection.
+  Login login() => Login(
+    user: user,
+    password: password,
+    database: database,
+    foundRows: foundRows,
+    clearText: clearText,
+  );
+
   @override
   String connectError(Object why) {
+    if (unixPath == null && '$why'.contains('Failed host lookup')) {
+      return 'dox_mysql_native: can not find the host $host';
+    }
     String to = unixPath ?? 'host $host, port $port';
     return 'dox_mysql_native: can not connect to $to: $why';
   }

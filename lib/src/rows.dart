@@ -198,6 +198,9 @@ final class RowList {
   final Columns columns;
   final bool fast;
 
+  /// how many rows it has
+  int length = 0;
+
   // one list each: only one of them is filled
   late List<MysqlNativeRow> _rows = <MysqlNativeRow>[];
   late List<Map<String, dynamic>> _maps = <Map<String, dynamic>>[];
@@ -206,6 +209,7 @@ final class RowList {
   void add(Uint8List b, ByteData d, int at, int end, bool binary) {
     List<Object?>? values;
     Map<String, dynamic>? row;
+    length++;
     if (fast) {
       values = List<Object?>.filled(columns.length, null);
     } else {
@@ -232,6 +236,7 @@ final class RowList {
   /// The rows up to now as a result. The next rows go to a new list.
   MysqlNativeResult take(int affected, int insertId) {
     MysqlNativeResult result;
+    length = 0;
     if (fast) {
       result = MysqlNativeRows._(columns.names, _rows, affected, insertId);
       _rows = <MysqlNativeRow>[];
