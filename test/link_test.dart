@@ -152,8 +152,11 @@ void main() {
   });
 
   test('the connection limit is for the whole process', () async {
+    // All stay until then: the connections of an isolate that ends are closed,
+    // and new ones take their places.
+    DateTime end = DateTime.now().add(const Duration(seconds: 3));
     List<List<int>> ids = await Future.wait(<Future<List<int>>>[
-      for (int i = 0; i < 4; i++) Isolate.run(() => _connectionIds(i)),
+      for (int i = 0; i < 4; i++) Isolate.run(() => _connectionIds(end)),
     ]).timeout(const Duration(seconds: 30));
     Set<int> all = <int>{for (List<int> l in ids) ...l};
     expect(all.length, lessThanOrEqualTo(3));
@@ -403,12 +406,13 @@ Future<int> _beginOnly(int handle) async {
   return MysqlNativePool.fromHandle(handle).begin();
 }
 
-Future<List<int>> _connectionIds(int n) async {
+Future<List<int>> _connectionIds(DateTime end) async {
   MysqlNativePool pool = open(max: 3, cache: 30);
   List<MysqlNativeResult> all = await Future.wait(<Future<MysqlNativeResult>>[
     for (int i = 0; i < 200; i++)
       pool.query('SELECT CONNECTION_ID() AS id, SLEEP(0.001) AS s'),
   ]);
+  await Future<void>.delayed(end.difference(DateTime.now()));
   return <int>[for (MysqlNativeResult r in all) r.rows.single['id'] as int];
 }
 
