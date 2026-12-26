@@ -21,10 +21,9 @@ Do not open a public issue for a security problem.
 
 ## Scope
 
-This policy covers the `dox_mysql_native` package:
+This policy covers the `dox_mysql_native` package.
+All its code is Dart.
 
-- The Dart code.
-- The Rust code in `native/`.
-- The prebuilt libraries in the GitHub releases. You can check them with `SHA256SUMS`.
+The TLS library comes from the `dox_io` package. Report a problem in that library in the [dox repo](https://github.com/dartondox/dox/security/advisories/new).
 
 Other dartondox packages have their own `SECURITY.md`, or use the same process in their repo.

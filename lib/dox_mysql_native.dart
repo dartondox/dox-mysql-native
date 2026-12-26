@@ -1,5 +1,5 @@
-/// Native MySQL and MariaDB client for Dart. The Dox ORM uses it as its
-/// default MySQL driver.
+/// MySQL and MariaDB client in pure Dart. The Dox ORM uses it as its default
+/// MySQL driver.
 library;
 
 export 'src/pool.dart'

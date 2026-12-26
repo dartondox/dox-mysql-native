@@ -1,6 +1,6 @@
 # dox_mysql_native
 
-Native MySQL and MariaDB client for Dart. It is the default MySQL driver of the Dox ORM.
+MySQL and MariaDB client in pure Dart, on the sockets of `dox_io`. It is the default MySQL driver of the Dox ORM.
 
 [![pub package](https://img.shields.io/pub/v/dox_mysql_native.svg)](https://pub.dev/packages/dox_mysql_native)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/dartondox/dox-mysql-native/blob/main/LICENSE)
@@ -21,26 +21,15 @@ To see what is ready and what may still change, read [Status and roadmap](https:
 
 ## How it works
 
-- A small MySQL client in Rust owns the connections. It runs on the thread of each isolate, so there is no extra thread in between.
+- All the code of the driver is Dart. The sockets are those of the `dox_io` package, which calls the operating system through `dart:ffi`.
+- The driver has no native library of its own, and no build hook. You do not need Rust or a C compiler.
+- The MySQL work of each isolate runs on the thread of that isolate. There is no extra thread in between.
 - The pool is for the whole process. Isolates that open the same settings share it, and `maxConnections` counts for all of them. A connection that one isolate does not use goes to an isolate that waits, and busy isolates get a fair share each.
+- One isolate of the process, the keeper, opens and closes the sockets.
 - Many queries go down one connection at once (pipelining). The server answers them in order.
 - Your models and queries stay in Dart. You do not change any config.
 - Errors are `MysqlException`, with `message`, `code` and `sqlState`. For a server error, `code` is the MySQL error number (eg. 1062 for a duplicate key) and `sqlState` is the 5 character SQLSTATE. For other errors both are null.
 - Works with MySQL 8.4 (`caching_sha2_password` login) and MariaDB 11.
-
-## The native library
-
-A build hook (`hook/build.dart`) gets the Rust library. It tries these in order:
-
-1. A path you set in your app `pubspec.yaml` (`hooks: user_defines: dox_mysql_native: lib_path: ...`).
-2. A ready-built library from the GitHub release, checked with sha256.
-3. A build from source with `cargo`. This needs [Rust](https://rustup.rs).
-
-Ready-built libraries exist for macOS (arm64, x64), Linux (x64, arm64) and Windows (x64).
-On these systems you do not need Rust.
-There is no Dart driver fallback. Without the native library, the pool does not work.
-
-Use `dart run`, `dart test` or `dart build cli`. `dart compile exe` does not run build hooks.
 
 ## Use it
 
@@ -114,47 +103,44 @@ await for (MysqlNativeResult chunk in pool.stream('SELECT * FROM logs', chunkSiz
 ```
 
 - Each event is a chunk of up to `chunkSize` rows, with the same columns and rows as `query`.
-- Rows are read from the server as they come. Rust reads at most 2 chunks ahead of your listener. A paused listener stops the reading, so a big result does not fill the memory.
+- Rows are read from the server as they come. At most 2 chunks are in memory: the chunk that your listener has, and the next one. A paused listener stops the reading, so a big result does not fill the memory.
 - Cancel the subscription (eg. `break` in `await for`) to stop the query. It is stopped with `KILL QUERY`, the rows that are still on the way are dropped, and the connection is closed.
 - Outside a transaction, a stream gets a connection of its own. Pass `transaction:` to stream inside a transaction.
 - The server stops a connection whose client does not read for `net_write_timeout` (60 s by default). Do not pause a stream for longer.
 
-## Turn it off
+## TLS
 
-- For all connections: set the env var `DOX_DB_DRIVER=dart`.
-- For one connection: `extra: <String, dynamic>{'native': false}` in its `ConnectionConfig`.
+`secure: true` in `MysqlNativePool.open()` turns on TLS (`require_ssl=true` in a URL). The driver does a check of the server certificate and of the host name.
 
-## Skip the download
+- `sslRootCert` (`ssl_ca` in a URL) is the path of a PEM file with more CA certificates to trust, eg. a private CA. The Mozilla roots stay trusted, unless `built_in_roots=false`.
+- A file that is missing, or that is not a valid PEM file, throws an `ArgumentError` that names the file.
+- `verifyCertificate: false` stops the check. Use it only for a self-signed certificate in development.
 
-By default the build hook gets the native library for this package. If your app does not use this database, you can turn that off.
-In your app `pubspec.yaml`:
+TLS uses the TLS library of `dox_io` (`libdox_tls`). The build hook of `dox_io` gets that library, with no step from you. Read the [dox_io README](https://pub.dev/packages/dox_io) for the sources that the hook uses.
+The login with `caching_sha2_password` without TLS uses the same library, to encrypt the password with the RSA key of the server.
 
-```yaml
-hooks:
-  user_defines:
-    dox_mysql_native:
-      skip: true
-```
+## Build your program
 
-Then no library is downloaded or built. Only a real `true` counts.
-If the app still opens a pool, it throws an error that says the library is not in the build.
+- `dart run` and `dart test` operate as usual.
+- For a release, use `dart build cli`. It writes the program into `build/cli/<system>/bundle/bin/` and the TLS library into `build/cli/<system>/bundle/lib/`. Keep the `bin` folder and the `lib` folder together.
+- `dart compile exe` and `dart compile aot-snapshot` do not build a program that uses this package. `dox_io` has a build hook, and Dart stops with this message: `'dart compile' does not support build hooks, use 'dart build' instead.`
 
 ## Features
 
-- Many queries go to Rust in one call. Many results come back in one message.
+- Many queries go to the server in one write. The driver reads many results in one read.
 - Each connection keeps a prepared statement cache (`statementCacheSize`, 32 by default). Over it, the statement used longest ago is closed. The same SQL with other param types (eg. a number, then a string) is a separate statement.
-- TLS with rustls (`secure: true`). The login works with `caching_sha2_password` (also without TLS: the password goes RSA encrypted) and `mysql_native_password`.
+- TLS (`secure: true`), with a check of the certificate and of the host name. The login works with `caching_sha2_password` (also without TLS: the password goes RSA encrypted) and `mysql_native_password`.
 - A request waits at most `requestTimeout` (300 s by default). A transaction that gets no request for that long is rolled back.
 - `insertId` and `affectedRows` on each result.
 - Transactions: `pool.begin()`, `pool.commit(tx)`, `pool.rollback(tx)`.
 - Parameters as a list for `?`, or a map for `@name`.
-- Not yet: the `sha256_password` login, and the `timeZone` and `collation` options of the Dart driver.
+- Not yet: the `sha256_password` login.
 
 ## URL options
 
 `MysqlNativePool.fromUrl()` takes the URL options that mysql_async took, so old URLs still work.
 
-These work like before: `pool_max`, `pool_min`, `stmt_cache_size`, `conn_ttl` (close a connection with no traffic for this many seconds), `wait_timeout` (the same, when `conn_ttl` is not set), `inactive_connection_ttl` (close idle connections over `pool_min`), `abs_conn_ttl` and `abs_conn_ttl_jitter` (close a connection after this age, once it has no query), `reset_connection` (on by default: reset the session when a connection has no query left), `tcp_keepalive` (milliseconds), `socket`, `require_ssl`, `verify_ca`, `verify_identity`, `built_in_roots`, `client_found_rows`, `tcp_nodelay` and `enable_cleartext_plugin`.
+These work like before: `pool_max`, `pool_min`, `stmt_cache_size`, `conn_ttl` (close a connection with no traffic for this many seconds), `wait_timeout` (the same, when `conn_ttl` is not set), `inactive_connection_ttl` (close idle connections over `pool_min`), `abs_conn_ttl` and `abs_conn_ttl_jitter` (close a connection after this age, once it has no query), `reset_connection` (on by default: reset the session when a connection has no query left), `tcp_keepalive` (milliseconds, rounded up to full seconds), `socket`, `require_ssl`, `verify_ca`, `verify_identity`, `built_in_roots`, `client_found_rows`, `tcp_nodelay` and `enable_cleartext_plugin`.
 `server_kill` is new: `serverKill` (true by default).
 `request_timeout_ms` is new: `requestTimeout` in milliseconds (300000 by default).
 `ssl_ca` is new: the path of a PEM file with more CA certificates to trust, eg. a private CA. The Mozilla roots stay trusted, unless `built_in_roots=false`. In `MysqlNativePool.open()` it is `sslRootCert`.
@@ -172,35 +158,34 @@ An unknown option is an error.
 
 ## Fuzzing
 
-The code that reads what the server sends has fuzz targets in `native/fuzz/`. CI runs each one for 60 seconds when `native/` changes.
+The code that reads bytes from the server has fuzz targets in `fuzz/`. One file is one target. CI runs each target when `lib/` or `fuzz/` changes.
 
-- `packets`: splits bytes into packets, also when they come in small pieces, and joins big packets. Checks: the pieces give the same packets (or the same error for too many parts) as the whole.
-- `rows`: column definitions, then rows in the text and the binary format. Checks: no panic, a bounded result.
-- `handshake`: the greeting, auth switch, OK, ERR and end packets, and the length-encoded numbers and strings. Checks: reads stay inside the bytes.
-- `conn`: a whole connection (login, then answers to commands) fed with bytes of a broken server, all at once and in random pieces. Streams get more credit when they pause, and the server may close the socket at the end. Checks: no panic, the same result both ways, bounded memory, each command gets one answer, and every record for Dart can be read the way `lib/src/pool.dart` reads it.
-- `roundtrip`: what we write we read back (length numbers, packets with the split and join, text and binary rows built like a server does). Checks: the same value comes back, and a cut row is never read as a whole.
+- `replies`: a server on a loopback port sends changed bytes as the answers to the requests of a connection. The input has some requests: queries, queries with fast rows, prepared statements, streams, `execute` calls and transactions. Each request must end with a result or with a `MysqlException`. No other error is permitted. The bytes all at once and the bytes in small pieces must give the same result. The values of the rows go through the decoders.
+- `login`: the same server sends changed bytes from the first packet of a connection: the greeting, a switch of the login plugin, the two paths of `caching_sha2_password`, the RSA key, errors, and the name of the server. The checks are those of `replies`.
+- `values`: the code that makes Dart values from columns and rows, in the text format and in the binary format, with the [covfuzz](https://pub.dev/packages/covfuzz) package. A row gives values or a `MysqlException`. JSON and text values must be the same as from the Dart decoders. Values that the target writes as a server does must come back the same, and a row that is cut must be an error.
+- `packets`: the code that finds the packets in the bytes, also with covfuzz. The bytes in pieces must give the same packets as the bytes all at once. Lengths never read after the end. A packet that the driver writes must come back the same, also when its payload is in parts.
 
-To run one locally:
+To run one target locally:
 
 ```sh
-rustup toolchain install nightly
-cargo install cargo-fuzz --locked
-cd native
-cp Cargo.lock fuzz/Cargo.lock
-mkdir -p /tmp/corpus/conn
-cargo +nightly fuzz run conn /tmp/corpus/conn fuzz/corpus/conn -- -max_total_time=300 -max_len=8192 -timeout=10
+dart run fuzz/replies.dart
+dart run fuzz/login.dart
+dart run --enable-vm-service=0 --no-pause-isolates-on-exit fuzz/values.dart
+dart run --enable-vm-service=0 --no-pause-isolates-on-exit fuzz/packets.dart
 ```
 
-Use the name of the other targets in the same way (`packets`, `rows`, `handshake`, `roundtrip`).
-
-- The first folder gets the new inputs the fuzzer finds. Use a temp folder, so `fuzz/corpus/` keeps only the small seed files. Commit a new seed there only when it is useful.
-- In fuzz builds only, a packet of 1024 bytes counts as a full one (the real size is 0xFFFFFF). So the code that joins packets is reached with small inputs (a few KB). The release library is not changed.
-- A crash stops the run. The input that caused it is in `fuzz/artifacts/<target>/`. Run it again with `cargo +nightly fuzz run <target> fuzz/artifacts/<target>/<file>`.
-- The fuzz crate builds the same source as `native/`. Keep the dependencies in `native/fuzz/Cargo.toml` the same as in `native/Cargo.toml`. CI checks this.
+- The first argument is the random seed. The default is the time. The second argument is the run time in seconds. The default is 60.
+- The seeds are the files in `fuzz/corpus/<target>/`. The files with `real_` in their names are the bytes of a MySQL 8.4 server or of a MariaDB 11 server. Each target runs its seeds first. Commit a new seed there only when it is useful.
+- Before a run, each target makes sure that a good seed gives its rows or its packets. Thus a target that reads nothing fails.
+- The `replies` input is: one byte for the piece size, one byte for the request count (bit 7: the server is MariaDB), one byte for each request, then the server bytes. The `login` input is: one byte for the piece size, one byte for the count of queries, then the server bytes.
+- In the `packets` target, a full part of a packet has 1024 bytes (the real size is 0xFFFFFF). Thus small inputs get to the code that joins the parts.
+- A failure stops the run. The log shows the input, a smaller input and the random seed. The inputs are in `fuzz/artifacts/<target>/`.
+- To log each new type of failure and then continue, set `FUZZ_KEEP_GOING=1` (`replies` and `login`).
+- When a target fails, add its input to the unit tests with the fix (`test/bad_server_test.dart`).
 
 ## Documentation
 
-- [Native MySQL driver](https://dartondox.dev/latest/database/mysql-native/)
+- [MySQL driver](https://dartondox.dev/latest/database/mysql-native/)
 - [API reference](https://pub.dev/documentation/dox_mysql_native/latest/)
 
 ## License

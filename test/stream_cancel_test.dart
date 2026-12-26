@@ -262,7 +262,7 @@ void main() {
         sum += row['n'] as int;
       }
       if (ProcessInfo.currentRss > peak) peak = ProcessInfo.currentRss;
-      // a slow listener: Rust must wait, not read all rows
+      // a slow listener: the client must wait, not read all rows
       if (chunks % 20 == 0) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
@@ -286,7 +286,7 @@ void main() {
     expect(await it.moveNext(), isTrue);
     // no listener asks now: the subscription is paused
     await Future<void>.delayed(const Duration(seconds: 1));
-    // the server still sends rows: Rust did not read them all
+    // the server still sends rows: the client did not read them all
     MysqlNativeResult running = await pool.query(
       'SELECT ID FROM information_schema.PROCESSLIST '
       'WHERE INFO LIKE ?',

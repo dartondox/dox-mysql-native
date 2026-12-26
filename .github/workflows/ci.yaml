@@ -1,14 +1,14 @@
 name: CI
 
-# Every push to main and every pull request: Rust checks, then the Dart
-# tests.
+# Every push to main and every pull request: the Dart checks and the Dart
+# tests against MariaDB 11 and MySQL 8.4, on Linux. A pull request and a
+# release tag also run the tests on macOS (MariaDB) and Windows (MySQL).
 #
-# A tag like v<version> (it must match the version in pubspec.yaml):
-# 1. build the library for the 5 targets,
-# 2. upload them to the GitHub release of the tag, with SHA256SUMS,
-# 3. fill `_sha256` in hook/build.dart from SHA256SUMS, publish the package
-#    to pub.dev, and push the new hashes to main.
-# The hook downloads these files, so users do not need Rust.
+# A tag like v<version> (it must match the version in pubspec.yaml, and be
+# on main): after the tests, publish the package to pub.dev.
+#
+# The package is pure Dart: there is no library to build. The build hook of
+# dox_io gets its TLS library.
 
 on:
   push:
@@ -20,15 +20,11 @@ on:
 permissions:
   contents: read
 
-env:
-  LIB: dox_mysql_native
-  # the oldest glibc that the Linux libraries load on
-  GLIBC: "2.34"
-
 jobs:
-  # also on a release tag: a red test stops the build, the release and the publish
+  # also on a release tag: a red test stops the publish
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,37 +39,9 @@ jobs:
           docker run -d --name mysql84 -p 3307:3306 \
             -e MYSQL_USER=dox -e MYSQL_PASSWORD=password -e MYSQL_DATABASE=dox-framework -e MYSQL_ROOT_PASSWORD=password \
             --health-cmd "mysqladmin ping -h127.0.0.1 -udox -ppassword" --health-interval 2s mysql:8.4
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
           sdk: stable
-      # zig is the linker of the Linux libraries: it links the unwinder into
-      # the library, so the library does not need libgcc_s, and it sets the
-      # glibc floor
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.16.0
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        with:
-          tool: cargo-zigbuild@0.24.1
-      # the build is kept: the Dart build hook uses native/target/release.
-      # It is built as a release builds it, so the Dart tests use the same
-      # type of library that a release ships.
-      - name: Rust checks
-        working-directory: native
-        run: |
-          cargo fmt --check
-          cargo clippy --release --all-targets -- -D warnings
-          cargo test --release
-          cargo zigbuild --release --target "x86_64-unknown-linux-gnu.$GLIBC"
-          cp target/x86_64-unknown-linux-gnu/release/libdox_mysql_native.so target/release/
-          ../tool/check_linux_lib.sh target/release/libdox_mysql_native.so "$GLIBC"
       - name: Dart checks
         run: |
           dart pub get
@@ -81,9 +49,11 @@ jobs:
           dart analyze --fatal-infos .
       - name: Wait for the databases
         run: |
+          # shellcheck disable=SC2016
           for s in mariadb mysql84; do
             timeout 90 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" "$1")" = healthy ]; do sleep 1; done' sh "$s"
           done
+      # both images have TLS with a certificate of their own, for the TLS test
       - name: Dart tests
         run: |
           echo "::group::MariaDB 11"
@@ -93,123 +63,109 @@ jobs:
           DB_PORT=3307 DB_USER=dox dart test --concurrency=1
           echo "::endgroup::"
 
-  # every PR builds the 5 targets too, so a Windows break shows before a release
-  build:
+  # The sockets and the poller are other code on each system (kqueue on
+  # macOS, WSAPoll on Windows), so the tests run there too. These runners
+  # have no docker: the database runs on the runner, MariaDB 11.4 on macOS
+  # and MySQL 8.4 on Windows. Both make a TLS certificate of their own when
+  # they start, so the TLS test runs too.
+  test-os:
     if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
-    needs: test
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, target: aarch64-apple-darwin, file: libdox_mysql_native.dylib, asset: dox_mysql_native-macos-arm64.dylib }
-          - { os: macos-latest, target: x86_64-apple-darwin, file: libdox_mysql_native.dylib, asset: dox_mysql_native-macos-x64.dylib }
-          # zig: built with `cargo zigbuild` for the glibc floor in `GLIBC`
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, file: libdox_mysql_native.so, asset: dox_mysql_native-linux-x64.so, zig: true }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, file: libdox_mysql_native.so, asset: dox_mysql_native-linux-arm64.so, zig: true }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, file: dox_mysql_native.dll, asset: dox_mysql_native-windows-x64.dll }
+        os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check that the tag matches pubspec.yaml
-        if: github.ref_type == 'tag'
-        shell: bash
+      # openssl of brew: the one of macOS does not know all the options that
+      # test/engine_test.dart uses
+      - name: Install MariaDB 11.4 (macOS)
+        if: runner.os == 'macOS'
         run: |
-          v=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' pubspec.yaml)
-          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME, pubspec $v"; exit 1; }
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-      # zig is the linker of the Linux libraries: it links the unwinder into
-      # the library, so the library does not need libgcc_s, and it sets the
-      # glibc floor
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        if: matrix.zig
-        with:
-          version: 0.16.0
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        if: matrix.zig
-        with:
-          tool: cargo-zigbuild@0.24.1
-      - name: Build
-        shell: bash
-        working-directory: native
+          brew install mariadb@11.4 openssl@3
+          echo "$(brew --prefix mariadb@11.4)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      # The Windows runner has MySQL 8.4 on its PATH, with no data folder.
+      #
+      # The same users, password and database as the docker images: root and
+      # dox from each host, and the database dox-framework. The server runs
+      # setup.sql when it starts (one statement on each line).
+      - name: Start the database
+        working-directory: ${{ runner.temp }}
         run: |
-          if [ "${{ matrix.zig }}" = "true" ]; then
-            cargo zigbuild --release --target "${{ matrix.target }}.$GLIBC"
-            ../tool/check_linux_lib.sh target/${{ matrix.target }}/release/${{ matrix.file }} "$GLIBC"
+          cat > setup.sql <<'SQL'
+          CREATE DATABASE `dox-framework`;
+          CREATE USER 'root'@'%' IDENTIFIED BY 'password';
+          GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION;
+          ALTER USER 'root'@'localhost' IDENTIFIED BY 'password';
+          DROP USER IF EXISTS 'root'@'127.0.0.1', 'root'@'::1';
+          CREATE USER 'dox'@'%' IDENTIFIED BY 'password';
+          GRANT ALL ON `dox-framework`.* TO 'dox'@'%';
+          SQL
+          if [ "$RUNNER_OS" = Windows ]; then
+            mysqld --console --initialize-insecure --datadir="$RUNNER_TEMP/data"
+            # the output goes to a file, so the step does not wait for the server
+            mysqld --console --datadir="$RUNNER_TEMP/data" --init-file="$RUNNER_TEMP/setup.sql" \
+              --port=3306 --bind-address=127.0.0.1 --mysqlx=OFF > db.log 2>&1 &
+            ping=mysqladmin
           else
-            cargo build --release --target ${{ matrix.target }}
+            # no test database and no user without a name: such a user would
+            # take the login of dox
+            mariadb-install-db --datadir="$RUNNER_TEMP/data" \
+              --auth-root-authentication-method=normal --skip-test-db > db.log 2>&1
+            mariadbd --datadir="$RUNNER_TEMP/data" --init-file="$RUNNER_TEMP/setup.sql" \
+              --port=3306 --bind-address=127.0.0.1 --socket="$RUNNER_TEMP/db.sock" >> db.log 2>&1 &
+            ping=mariadb-admin
           fi
-          mkdir -p ../dist
-          cp target/${{ matrix.target }}/release/${{ matrix.file }} ../dist/${{ matrix.asset }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          for _ in $(seq 90); do
+            if "$ping" -h127.0.0.1 -P3306 -udox -ppassword --silent ping; then exit 0; fi
+            sleep 1
+          done
+          echo "::error::the database did not start"
+          exit 1
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Upload to the GitHub release
+          sdk: stable
+      - run: dart pub get
+      - name: Dart tests
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        working-directory: dist
-        run: |
-          sha256sum "$LIB"-* > SHA256SUMS
-          cat SHA256SUMS
-          # a version with "-" in it is a prerelease
-          pre=()
-          case "$TAG" in *-*) pre=(--prerelease) ;; esac
-          # a re-run replaces the files of the release
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" ./* --clobber --repo "$GITHUB_REPOSITORY"
-            # a deleted and pushed again tag leaves the release as a draft
-            gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" ./* --repo "$GITHUB_REPOSITORY" ${pre[@]+"${pre[@]}"} \
-              --title "$TAG" --notes "Ready-built $LIB libraries. See SHA256SUMS."
-          fi
+          DB_PORT: 3306
+          DB_USER: dox
+        run: dart test --concurrency=1
+      - name: The log of the database
+        if: failure()
+        working-directory: ${{ runner.temp }}
+        run: cat db.log
 
   publish:
-    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, test-os]
     runs-on: ubuntu-latest
     environment: pub.dev
     permissions:
       id-token: write # pub.dev automated publishing (OIDC)
-      contents: write # push the hashes to main
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
       # the tag must be on main, so the published code is what main has
       - name: Check that the tag is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" HEAD && git checkout "$GITHUB_SHA"
+      - name: Check that the tag matches pubspec.yaml
+        run: |
+          v=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' pubspec.yaml)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME, pubspec $v"; exit 1; }
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
           sdk: stable
-      - name: Fill the hashes
-        run: dart run tool/native_hashes.dart "$GITHUB_REF_NAME"
       - name: Publish to pub.dev
         run: dart pub publish --force
-      - name: Push the hashes to main
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git stash
-          git checkout main
-          git stash pop
-          git commit -am "Hashes of the $GITHUB_REF_NAME libraries"
-          git push origin main

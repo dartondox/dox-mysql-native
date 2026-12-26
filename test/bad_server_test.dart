@@ -57,10 +57,11 @@ Future<ServerSocket> _serve(
         7, 0, 0, 0, // connection id
         ...'abcdefgh'.codeUnits,
         0,
-        0x00, 0x80, // capabilities, low
+        0x00, 0x82, // capabilities, low
         45,
         2, 0, // status
-        0x08, 0x00, // capabilities, high (plugin auth)
+        // capabilities, high: plugin auth, and no EOF packets
+        0x08, 0x01,
         21,
         ...List<int>.filled(10, 0),
         ...'ijklmnopqrst'.codeUnits,
@@ -146,9 +147,11 @@ void main() {
   );
 
   group('a record Dart can not read', () {
-    // the column bytes of the result of _serve (t and j), with no names
-    // behind them, so the rows can not be read
-    const List<int> columnBytes = <int>[1, 0, 0x74, 1, 0, 0x6a];
+    // the columns of the result of _serve (t and j), with no names behind
+    // them, so the rows can not be read
+    List<int> first = _column('t', 253);
+    List<int> columnBytes = <int>[...first, ..._column('j', 245)];
+    List<int> ends = <int>[first.length, columnBytes.length];
     List<List<int>> rows() => <List<int>>[
       for (int i = 0; i < 4; i++)
         <int>[..._str('x'.codeUnits), ..._str('{}'.codeUnits)],
@@ -159,7 +162,7 @@ void main() {
       MysqlNativePool pool = MysqlNativePool.fromUrl(
         'mysql://u:pw@127.0.0.1:${server.port}/db',
       );
-      debugPoisonColumns('SELECT 1', columnBytes);
+      debugPoisonColumns('SELECT 1', columnBytes, ends);
       await expectLater(
         pool.query('SELECT 1').timeout(const Duration(seconds: 10)),
         throwsA(
@@ -184,7 +187,7 @@ void main() {
       MysqlNativePool pool = MysqlNativePool.fromUrl(
         'mysql://u:pw@127.0.0.1:${server.port}/db',
       );
-      debugPoisonColumns('SELECT 3 /* HOLD */', columnBytes);
+      debugPoisonColumns('SELECT 3 /* HOLD */', columnBytes, ends);
       List<Object> events = <Object>[];
       await pool
           .stream('SELECT 3 /* HOLD */', chunkSize: 1)
@@ -197,7 +200,7 @@ void main() {
         (events.single as MysqlException).message,
         startsWith('bad result:'),
       );
-      // the cancel reached Rust: it stops the query on the server with
+      // the cancel reached the client: it stops the query on the server with
       // KILL QUERY (the id of the connection in the greeting is 7)
       for (int i = 0; i < 100 && !queries.contains('KILL QUERY 7'); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
