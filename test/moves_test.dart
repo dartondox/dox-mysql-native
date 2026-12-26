@@ -412,9 +412,14 @@ void main() {
     List<Object?> bad = <Object?>[];
     wrong.listen(bad.add);
     bool running = true;
+    int own = 0;
+
+    // Not by the clock: a slow machine needs more kills until enough of them
+    // hit a connection, and until this isolate had its turns.
+    bool enough() => own > 10 && proxy.all > 50 && proxy.kills > 10;
 
     Future<void> lane(int kills) async {
-      for (int i = 0; i < kills; i++) {
+      for (int i = 0; running && (i < kills || !enough()); i++) {
         Isolate child = await Isolate.spawn(_checker, <Object>[
           pool.handle,
           wrong.sendPort,
@@ -428,7 +433,6 @@ void main() {
     }
 
     // this isolate wants connections too
-    int own = 0;
     Future<void> mine() async {
       while (running) {
         int n = own++;
@@ -440,7 +444,16 @@ void main() {
 
     Future<void> asking = mine();
     await Future.wait(<Future<void>>[for (int i = 0; i < 4; i++) lane(125)])
-        .timeout(const Duration(seconds: 80));
+        .timeout(
+          const Duration(seconds: 80),
+          onTimeout: () {
+            running = false;
+            fail(
+              'only $own queries here, ${proxy.all} connections '
+              'and ${proxy.kills} kills',
+            );
+          },
+        );
     running = false;
     await asking.timeout(const Duration(seconds: 10));
     // all places are there
