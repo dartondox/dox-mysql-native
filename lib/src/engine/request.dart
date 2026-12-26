@@ -19,10 +19,16 @@ mixin Reply {
 
 /// A command of the driver itself: nobody waits for its answer.
 final class Internal with Reply {
-  Internal([this.name]);
+  Internal(this.at, {this.name, this.isReset = false});
+
+  /// when it was sent
+  final int at;
 
   /// It asks for the name of the server.
   final ServerName? name;
+
+  /// a COM_RESET_CONNECTION
+  final bool isReset;
 }
 
 /// One request of the app, from the call to its answer.
@@ -79,6 +85,20 @@ base class MysqlRequest extends PoolRequest with Reply {
   /// The parameters of the request that is sent now, until it has a [tail].
   static final ParamWriter scratch = ParamWriter();
 
+  /// Throws when one of [values] can not be sent.
+  static void check(List<Object?> values) {
+    scratch
+      ..write(values)
+      ..reset();
+  }
+
+  /// A copy of [scratch]. A big buffer does not stay.
+  static Uint8List takeScratch() {
+    Uint8List tail = scratch.out.sublist(0, scratch.len);
+    scratch.reset();
+    return tail;
+  }
+
   @override
   Uint8List get statement => sql.bytes;
 
@@ -92,7 +112,7 @@ base class MysqlRequest extends PoolRequest with Reply {
   void encode(List<Object?> values) {
     // without parameters it is empty, and that is not null
     scratch.write(values);
-    tail = scratch.out.sublist(0, scratch.len);
+    tail = takeScratch();
   }
 
   /// The columns of its rows, which come next.

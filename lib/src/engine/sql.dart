@@ -134,7 +134,9 @@ final class Statement with Reply {
   }
 
   /// The place in the cache of a connection. After a change of [schema] it is
-  /// another one, so the statement is prepared again.
+  /// another one, so the statement is prepared again. 62 bits: a larger int is
+  /// an object of its own in a map.
   static int keyOf(Sql sql, int schema, Uint8List tail, int at, int bytes) =>
-      Sql.hashOf(tail, at, at + bytes, sql.hash ^ schema * 0x9e3779b97f4a7c15);
+      Sql.hashOf(tail, at, at + bytes, sql.hash ^ schema * 0x9e3779b97f4a7c15) &
+      0x3fffffffffffffff;
 }

@@ -264,7 +264,7 @@ class MysqlNativePool {
     List<Object?> params;
     (sql, params) = _params(sql, parameters);
     // a bad parameter throws at once
-    MysqlRequest.scratch.write(params);
+    MysqlRequest.check(params);
     MysqlStop? start(MysqlStream<R> stream) {
       Object? refusal = _refusal(transaction, cancelToken);
       if (refusal != null) {
@@ -325,8 +325,9 @@ class MysqlNativePool {
   /// Gives back this open of the pool. Isolates that open the same
   /// settings share one pool, and the last [close] disconnects it for
   /// all of them. Running queries finish. Call it once per
-  /// [MysqlNativePool.open]; a pool from [MysqlNativePool.fromHandle] is
-  /// closed by the isolate that opened it.
+  /// [MysqlNativePool.open], in the isolate that opened the pool: a pool from
+  /// [MysqlNativePool.fromHandle], or a copy that was sent to another isolate,
+  /// closes only itself.
   void close() {
     if (_closed) return;
     _closed = true;
@@ -347,7 +348,7 @@ class MysqlNativePool {
     Object? refusal = _refusal(transaction, token);
     if (refusal != null) {
       // a bad parameter throws at once
-      MysqlRequest.scratch.write(params);
+      MysqlRequest.check(params);
       return Future<R>.error(refusal);
     }
     Completer<R> done = Completer<R>();

@@ -84,11 +84,13 @@ abstract final class Wire {
 /// The columns of one result: the bytes they came in, and what they say.
 final class Columns {
   Columns(this.head, this.ends, this.names, this.kinds, this.wires, this.maria)
-    : index = _indexOf(names),
+    : _data = ByteData.sublistView(head),
+      index = _indexOf(names),
       _seen = List<String?>.filled(names.length, null);
 
   /// the column definitions one after the other, and where each ends
   final Uint8List head;
+  final ByteData _data;
   final List<int> ends;
 
   /// shared by the results, so it can not be changed
@@ -177,7 +179,7 @@ final class ColumnReader {
     int i = _at++;
     if (known != null) {
       int from = i == 0 ? 0 : known.ends[i - 1];
-      if (_same(known.head, from, known.ends[i], b, d, at, end)) {
+      if (_same(known, from, known.ends[i], b, d, at, end)) {
         return _at == _count ? known : null;
       }
       _keep(known, i);
@@ -198,16 +200,6 @@ final class ColumnReader {
     _kinds = <int>[];
     _wires = <int>[];
     return columns;
-  }
-
-  /// Forgets a result that did not end.
-  void clear() {
-    _known = null;
-    _head.clear();
-    _ends = <int>[];
-    _names = <String>[];
-    _kinds = <int>[];
-    _wires = <int>[];
   }
 
   /// The first [n] columns are the known ones.
@@ -241,10 +233,10 @@ final class ColumnReader {
     _ends.add(_head.length);
   }
 
-  /// True when [head] from [from] to [to] has the bytes of [b] from [at] to
-  /// [end]. 8 bytes at a time: this runs for each column of each result.
+  /// True when the head of [known] has from [from] to [to] the bytes of [b]
+  /// from [at] to [end]. 8 bytes at a time: this runs for each column of each result.
   static bool _same(
-    Uint8List head,
+    Columns known,
     int from,
     int to,
     Uint8List b,
@@ -253,7 +245,8 @@ final class ColumnReader {
     int end,
   ) {
     if (to - from != end - at) return false;
-    ByteData h = ByteData.sublistView(head);
+    Uint8List head = known.head;
+    ByteData h = known._data;
     while (to - from >= 8) {
       if (h.getInt64(from) != d.getInt64(at)) return false;
       from += 8;

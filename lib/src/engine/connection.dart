@@ -1,5 +1,7 @@
 import 'dart:collection';
+import 'dart:developer' show Timeline;
 import 'dart:ffi' show Int64Pointer;
+import 'dart:math' show max, min;
 import 'dart:typed_data';
 
 import 'package:dox_io/libc.dart' as c;
@@ -33,6 +35,9 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
   /// a MariaDB server
   bool _maria = false;
 
+  /// see [Login.eofs]
+  bool _eofs = false;
+
   // ---- the commands with no whole answer yet ----
 
   /// In the order of the commands. The queue at [head] has only the requests of
@@ -55,10 +60,32 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
   }
 
   /// A command that no request of the app waits for.
-  void _runInternal(int com, Uint8List text, [ServerName? name]) {
+  void _runInternal(
+    int com,
+    Uint8List text, {
+    ServerName? name,
+    bool isReset = false,
+  }) {
     command(com, text);
-    _expect(Internal(name));
-    engine.touch(this);
+    int now = Timeline.now;
+    _expect(Internal(now, name: name, isReset: isReset));
+    engine
+      ..touch(this)
+      ..dueAt(now + pool.timeout);
+  }
+
+  /// The base knows only the requests of the app. With no answer to a command
+  /// of the driver, the connection would never be free, and never end.
+  @override
+  int expire() {
+    int next = super.expire();
+    Reply? first = _next;
+    if (state != PoolConnection.ready || first is! Internal) return next;
+    // the server works on it since the answer before it
+    int at = max(first.at, last) + pool.timeout;
+    if (engine.now < at) return min(next, at);
+    lost(pool.timedOut());
+    return next;
   }
 
   @override
@@ -71,6 +98,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     _uses = state[0]! as int;
     _count = state[1]! as int;
     _maria = state[2]! as bool;
+    _eofs = state[3]! as bool;
   }
 
   @override
@@ -78,7 +106,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     for (Statement s in _statements.values) {
       s.at < 0 ? fresh.add(s.record) : moved!.use(s.at, s.used);
     }
-    return <Object?>[_uses, _count, _maria];
+    return <Object?>[_uses, _count, _maria, _eofs];
   }
 
   // ---- the login ----
@@ -182,9 +210,10 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
   /// commands, so nobody waits for it.
   void _enter() {
     _maria = _login.maria;
+    _eofs = _login.eofs;
     if (_settings.serverKill && _settings.unixPath == null) {
       Uint8List sql = ServerName.sql(maria: _maria);
-      _runInternal(Com.query, sql, ServerName());
+      _runInternal(Com.query, sql, name: ServerName(eofs: _eofs));
     } else {
       tellKey(KillKey.of(_login.thread, Uint8List(0)));
     }
@@ -231,7 +260,10 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
       _hold(request);
     } else {
       MysqlException? error = _wrongCount(statement, request);
-      if (error != null) throw error;
+      if (error != null) {
+        MysqlRequest.scratch.reset();
+        throw error;
+      }
       _execute(request, statement);
       _expect(request);
     }
@@ -240,8 +272,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
 
   void _hold(MysqlRequest request) {
     if (request.count > 0) {
-      ParamWriter scratch = MysqlRequest.scratch;
-      request.tail ??= scratch.out.sublist(0, scratch.len);
+      request.tail ??= MysqlRequest.takeScratch();
     }
     request.isHeld = true;
     _held.add(request);
@@ -259,6 +290,8 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     } else {
       ParamWriter scratch = MysqlRequest.scratch;
       execute(statement.id, scratch.out, scratch.len);
+      // a big one does not stay
+      scratch.reset();
     }
   }
 
@@ -282,7 +315,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
         if (request.error != null) {
           request.isUnsent = true;
         } else if (statement.id < 0) {
-          if (!statement.isAsked) _prepare(statement);
+          if (!statement.isAsked) _prepareHeld();
           return;
         }
       }
@@ -303,6 +336,19 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
         engine.touch(this);
       }
       _expect(request);
+    }
+  }
+
+  /// Asks for all statements of [_held] up to the next command that can change
+  /// what a PREPARE sees, so they take one round trip.
+  void _prepareHeld() {
+    for (MysqlRequest request in _held) {
+      if (request.count == 0) return;
+      Statement? statement = request.prepared;
+      if (!request.isUnsent && statement != null && !statement.isAsked) {
+        _prepare(statement);
+      }
+      if (_changes(request)) return;
     }
   }
 
@@ -460,17 +506,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
 
   @override
   Future<void> stop() async {
-    bool isSent;
-    try {
-      isSent = await stopByKeeper();
-    } on Object {
-      // the connection ends now, but the app asked for this
-      PoolRequest? first = head;
-      if (first is MysqlStop && first.cancelled) {
-        first.error ??= engine.driver.cancelled();
-      }
-      rethrow;
-    }
+    bool isSent = await stopByKeeper();
     if (state != PoolConnection.ready) return;
     if (isSent) {
       // The query can be over before the KILL: then the server keeps it for the
@@ -528,13 +564,19 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
         moved.remove(at);
       }
     }
-    _runInternal(Com.reset, _none);
+    // An old server can refuse it, so nothing goes out behind it: that would
+    // run in the old session.
+    if (_eofs) reserve(true);
+    _runInternal(Com.reset, _none, isReset: true);
   }
 
   // The steps of the answer to a query.
   static const int _head = 0;
   static const int _columns = 1;
   static const int _rows = 2;
+
+  /// The EOF packet behind the columns, see [Login.eofs].
+  static const int _eof = 3;
 
   int _step = _head;
 
@@ -569,13 +611,19 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
         Columns? columns = _reader.add(b, d, start, stop);
         if (columns != null) request.takes(request.sql.columns = columns);
       }
-      if (--_left == 0) _step = _rows;
+      if (--_left == 0) _step = _eofs ? _eof : _rows;
+      return;
+    }
+    if (_step == _eof) {
+      if (first == 0xFF) return _failed(request, b, start, stop);
+      if (first != 0xFE || stop - start != 5) throw badPacket();
+      _step = _rows;
       return;
     }
     if (first == 0x00) return _ok(request, b, start, stop);
     if (first == 0xFF) return _failed(request, b, start, stop);
     // also 0xFB, a request for a file of this machine
-    int count = Fields(b, start, stop).lenenc();
+    int count = first < 0xFB ? first : Fields(b, start, stop).lenenc();
     if (count < 1 || count > 0xFFFF) throw badPacket();
     _left = count;
     _step = _columns;
@@ -618,7 +666,9 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
 
   /// The end of one result.
   void _ok(MysqlRequest request, Uint8List b, int start, int stop) {
-    OkPacket ok = OkPacket(b, start, stop);
+    OkPacket ok = _step == _rows && _eofs
+        ? OkPacket.eof(b, start, stop)
+        : OkPacket(b, start, stop);
     if (_isFirst) {
       _isFirst = false;
       request
@@ -676,10 +726,15 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     if (name != null) {
       if (!name.read(b, start, stop)) return;
       tellKey(KillKey.of(_login.thread, name.value));
-    } else if (b[start] != 0x00 && b[start] != 0xFF) {
-      // OK or an error, which changes nothing here
+    } else if (b[start] == 0xFF) {
+      // The old session is still there, eg. an old server does not know the
+      // command. So the next user gets another connection.
+      // ponytail: COM_CHANGE_USER does it on an old server with no new login
+      if (reply.isReset) retire();
+    } else if (b[start] != 0x00) {
       throw badPacket();
     }
+    if (_eofs && reply.isReset) reserve(false);
     _shift();
     _goOn();
   }
@@ -700,6 +755,11 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
         ..id = id
         ..count = f.u16()
         ..skip = columns + statement.count;
+      if (_eofs) {
+        // one behind each list
+        if (columns > 0) statement.skip++;
+        if (statement.count > 0) statement.skip++;
+      }
       if (statement.skip > 0) return;
     }
     _shift();

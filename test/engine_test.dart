@@ -3,12 +3,14 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dox_io/libc.dart' as c;
 import 'package:dox_mysql_native/dox_mysql_native.dart';
 import 'package:dox_mysql_native/src/engine/packets.dart';
+import 'package:dox_mysql_native/src/engine/request.dart';
 import 'package:dox_mysql_native/src/engine/url.dart';
 import 'package:test/test.dart';
 
@@ -308,10 +310,17 @@ void main() {
         return path;
       }
 
-      void check(String path, String text) => expect(
-        () => open('require_ssl=true&ssl_ca=$path'),
-        says(text.replaceAll('PATH', path)),
-      );
+      void check(String path, String text) {
+        // also when nothing is checked with it
+        for (String more in <String>['', '&verify_ca=false']) {
+          expect(
+            () => open('require_ssl=true&ssl_ca=$path$more'),
+            says(text.replaceAll('PATH', path)),
+            reason: more,
+          );
+        }
+      }
+
       const String begin = '-----BEGIN CERTIFICATE-----\n';
       const String end = '\n-----END CERTIFICATE-----\n';
       check('/no/such.pem', 'TLS: can not read ssl_ca PATH: ');
@@ -582,6 +591,72 @@ void main() {
       await pool.commit(tx);
     });
 
+    test('the ones behind a text command take one round trip', () async {
+      List<int> waits = <int>[];
+      server.onCommand = (int command, Uint8List payload) {
+        if (command != Com.prepare) return statements(command, payload);
+        waits.add(payload[1]);
+        return null;
+      };
+      void answerNext() => server.clients.single.answer(<List<int>>[
+        <int>[0, waits.removeAt(0), 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+        column('c', 253),
+      ]);
+      MysqlNativePool pool = open('pool_max=1');
+      Future<List<MysqlNativeResult>> all = Future.wait(
+        <Future<MysqlNativeResult>>[
+          for (String sql in <String>['A ?', 'text', 'B ?', 'C ?', 'D ?'])
+            pool.query(sql, parameters: sql == 'text' ? null : <Object?>[1]),
+          // it can change what the last one sees
+          pool.query('USE other'),
+          pool.query('E ?', parameters: <Object?>[1]),
+        ],
+      );
+      Future<void> pause() =>
+          Future<void>.delayed(const Duration(milliseconds: 200));
+      await pause();
+      expect(String.fromCharCodes(waits), 'A');
+      answerNext();
+      await pause();
+      expect(String.fromCharCodes(waits), 'BCD');
+      while (waits.isNotEmpty) {
+        answerNext();
+      }
+      await pause();
+      expect(String.fromCharCodes(waits), 'E');
+      answerNext();
+      expect(
+        <Object?>[
+          for (MysqlNativeResult r in await all.timeout(_soon))
+            r.rows.single.values.single,
+        ],
+        <String>['65', 'text', '66', '67', '68', 'USE other', '69'],
+      );
+    });
+
+    test('the memory of a big parameter does not stay', () async {
+      MysqlNativePool pool = open('pool_max=1');
+      List<Object?> big = <Object?>[Uint8List(1 << 20)];
+      int kept() => MysqlRequest.scratch.out.length;
+      // the first one waits for its statement, the second one does not
+      for (int i = 0; i < 2; i++) {
+        await pool.query('S ?', parameters: big).timeout(_soon);
+        expect(kept(), lessThan(1 << 19), reason: 'query $i');
+      }
+      await expectLater(
+        pool.query('S ?', parameters: <Object?>[...big, 1]).timeout(_soon),
+        _fails('the statement takes 1 parameters but 2 were given'),
+      );
+      expect(kept(), lessThan(1 << 19), reason: 'a wrong count');
+      await pool.stream('S ?', parameters: big).drain<void>().timeout(_soon);
+      expect(kept(), lessThan(1 << 19), reason: 'a stream');
+      pool.stream('S ?', parameters: big);
+      expect(kept(), lessThan(1 << 19), reason: 'a stream with no listener');
+      pool.close();
+      pool.query('S ?', parameters: big).ignore();
+      expect(kept(), lessThan(1 << 19), reason: 'a closed pool');
+    });
+
     test('a wrong count and a refused statement fail only their own', () async {
       List<List<int>>? Function(int, Uint8List) answer = server.onCommand;
       server.onCommand = (int command, Uint8List payload) =>
@@ -671,6 +746,88 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(server.commands.last.codeUnitAt(0), Com.quit);
     });
+  });
+
+  group('a command of the driver with', () {
+    MysqlNativePool openOne() {
+      MysqlNativePool pool = MysqlNativePool.fromUrl(
+        'mysql://u:pw@127.0.0.1:${server.port}/db'
+        '?pool_min=0&pool_max=1&request_timeout_ms=300',
+      );
+      addTearDown(pool.close);
+      return pool;
+    }
+
+    /// The first connection gives [answer] to the commands that start with
+    /// [text].
+    void answers(String text, List<List<int>>? answer) {
+      server.onCommand = (int command, Uint8List payload) {
+        String sent = String.fromCharCodes(payload);
+        if (sent.startsWith(text) && server.clients.length == 1) {
+          return answer;
+        }
+        return sent.endsWith('COMMIT')
+            ? <List<int>>[error(1, 'no')]
+            : <List<int>>[ok];
+      };
+    }
+
+    test('no answer to the reset: another isolate works again', () async {
+      answers(String.fromCharCode(Com.reset), null);
+      MysqlNativePool pool = openOne();
+      await pool.query('x').timeout(_soon);
+      expect(await Isolate.run(_worksSoon(pool.handle)), isTrue);
+      expect(server.clients.length, greaterThan(1));
+    });
+
+    test('no answer to the ROLLBACK of a failed COMMIT', () async {
+      answers('\x03ROLLBACK', null);
+      MysqlNativePool pool = openOne();
+      int tx = await pool.begin().timeout(_soon);
+      await expectLater(pool.commit(tx).timeout(_soon), _fails('no', code: 1));
+      expect(await Isolate.run(_worksSoon(pool.handle)), isTrue);
+    });
+
+    test('no answer to the DO 0 behind a KILL', () async {
+      MysqlNativePool pool = openOne();
+      server.onCommand = (int command, Uint8List payload) {
+        String sent = String.fromCharCodes(payload, 1);
+        if (sent == 'H' || sent == 'DO 0') return null;
+        if (sent.startsWith('KILL')) {
+          server.clients.first.answer(<List<int>>[error(1317, 'stopped')]);
+        }
+        return <List<int>>[ok];
+      };
+      MysqlCancelToken token = MysqlCancelToken();
+      Timer(const Duration(milliseconds: 100), token.cancel);
+      await expectLater(
+        pool.query('H', cancelToken: token).timeout(_soon),
+        throwsA(isA<MysqlQueryCancelledException>()),
+      );
+      expect(await Isolate.run(_worksSoon(pool.handle)), isTrue);
+      expect(server.commands, contains('\x03DO 0'));
+    });
+
+    test('an error for the reset: the next user has a new session', () async {
+      answers(String.fromCharCode(Com.reset), <List<int>>[
+        error(1047, 'Unknown command'),
+      ]);
+      MysqlNativePool pool = openOne();
+      await pool.query('x').timeout(_soon);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await pool.query('y').timeout(_soon);
+      expect(server.clients, hasLength(2));
+    });
+  });
+
+  test('only the isolate that opened a pool can close it', () async {
+    MysqlNativePool pool = open('pool_max=1');
+    await pool.query('x').timeout(_soon);
+    await Isolate.run(_closeCopy(pool));
+    await pool.query('y').timeout(_soon);
+    expect(server.clients, hasLength(1));
+    pool.close();
+    await expectLater(pool.query('z'), _fails('the pool is closed'));
   });
 
   group('the options', () {
@@ -970,3 +1127,22 @@ void main() {
     expect(server.clients, hasLength(3));
   });
 }
+
+/// If a query of another isolate works after some tries. Each can wait for the
+/// connection until its own timeout.
+Future<bool> Function() _worksSoon(int handle) => () async {
+  MysqlNativePool pool = MysqlNativePool.fromHandle(handle);
+  for (int i = 0; i < 5; i++) {
+    try {
+      await pool.query('there').timeout(_soon);
+      return true;
+    } on MysqlException {
+      // again
+    }
+  }
+  return false;
+};
+
+/// Closes a sent copy of [pool]. Made here, so no other object goes with it.
+void Function() _closeCopy(MysqlNativePool pool) =>
+    () => pool.close();

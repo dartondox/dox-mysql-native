@@ -28,17 +28,22 @@ List<int> column(String name, int type) => <int>[
 const List<int> ok = <int>[0, 0, 0, 2, 0, 0, 0];
 const List<int> endOfRows = <int>[0xFE, 0, 0, 2, 0, 0, 0];
 
+/// What a server with no [Caps.deprecateEof] sends behind the column
+/// definitions, and in place of [endOfRows].
+const List<int> eof = <int>[0xFE, 0, 0, 2, 0];
+
 List<int> error(int code, String text) => <int>[
   ...<int>[0xFF, code & 0xFF, code >> 8],
   ...'#HY000$text'.codeUnits,
 ];
 
 /// The answer with one row of one text.
-List<List<int>> oneText(List<int> text) => <List<int>>[
+List<List<int>> oneText(List<int> text, {bool eofs = false}) => <List<int>>[
   <int>[1],
   column('t', 253),
+  if (eofs) eof,
   lenenc(text),
-  endOfRows,
+  eofs ? eof : endOfRows,
 ];
 
 /// A server with no database: the test says what it answers.
@@ -132,7 +137,8 @@ final class FakeServer {
         String text = String.fromCharCodes(payload);
         if (text.substring(1) == 'SELECT @@server_uuid') {
           names++;
-          client.answer(oneText(name().codeUnits));
+          bool eofs = caps & Caps.deprecateEof == 0;
+          client.answer(oneText(name().codeUnits, eofs: eofs));
           continue;
         }
         commands.add(text);

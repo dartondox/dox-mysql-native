@@ -207,17 +207,33 @@ MysqlException badPacket() =>
 /// An OK packet: 0x00, or 0xFE at the end of rows.
 final class OkPacket {
   OkPacket(Uint8List b, int at, int end) {
+    if (end - at >= 5 && b[at + 1] < 0xFB && b[at + 2] < 0xFB) {
+      // small numbers, as in most
+      affected = b[at + 1];
+      insertId = b[at + 2];
+      _status = b[at + 3];
+      return;
+    }
     Fields f = Fields(b, at + 1, end);
     // a short packet has fewer fields: they are 0 then
     if (f.left == 0) return;
     affected = f.lenenc();
     if (f.left == 0) return;
     insertId = f.lenenc();
-    if (f.left >= 2) _status = f.u16();
+    if (f.left >= 2) _status = f.u8();
+  }
+
+  /// An EOF packet: 0xFE, the count of the warnings, the status. It ends the
+  /// rows of a server with no [Caps.deprecateEof].
+  OkPacket.eof(Uint8List b, int at, int end) {
+    if (end - at != 5) throw badPacket();
+    _status = b[at + 3];
   }
 
   int affected = 0;
   int insertId = 0;
+
+  /// its low byte
   int _status = 0;
 
   /// one more result comes for the same command

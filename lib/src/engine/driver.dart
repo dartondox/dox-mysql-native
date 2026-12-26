@@ -37,10 +37,14 @@ final class MysqlDriver extends PoolDriver {
     if (!settings.usesTls) return;
     try {
       Tls.ensureLibrary();
-      if (!settings.checksTls) return;
+      String? path = (settings as MysqlSettings).caFile;
+      if (!settings.checksTls && path == null) return;
       TlsContext context = TlsContext();
       try {
-        trust(context, settings as MysqlSettings);
+        // not used without checks, but a wrong path is still an error
+        settings.checksTls
+            ? trust(context, settings)
+            : Ssl.trustFile(context, path!, 'ssl_ca');
       } finally {
         context.close();
       }

@@ -59,7 +59,7 @@ final class Kill {
     await _enter(login);
     int thread = KillKey.thread(_job.key);
     // a Unix socket has one server
-    if (_settings.unixPath == null) await _check(maria: login.maria);
+    if (_settings.unixPath == null) await _check(login);
     _isSent = true;
     await _command('${_job.gone ? 'KILL' : 'KILL QUERY'} $thread'.codeUnits);
     Uint8List answer = await _next();
@@ -97,9 +97,9 @@ final class Kill {
     }
   }
 
-  Future<void> _check({required bool maria}) async {
-    ServerName name = ServerName();
-    await _command(ServerName.sql(maria: maria));
+  Future<void> _check(Login login) async {
+    ServerName name = ServerName(eofs: login.eofs);
+    await _command(ServerName.sql(maria: login.maria));
     Uint8List packet;
     do {
       packet = await _next();

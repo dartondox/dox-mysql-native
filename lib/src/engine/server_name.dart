@@ -10,6 +10,12 @@ import 'package:dox_mysql_native/src/engine/packets.dart';
 // ponytail: on MariaDB two servers with the same hostname, port and server_id
 // look the same. Containers and hosts have their own hostname.
 final class ServerName {
+  /// [eofs]: see `Login.eofs`.
+  ServerName({required bool eofs}) : _eofs = eofs ? 1 : 0;
+
+  /// how many EOF packets come behind the column definitions
+  final int _eofs;
+
   static final Uint8List _mysql = utf8.encode('SELECT @@server_uuid');
   static final Uint8List _maria = utf8.encode(
     "SELECT CONCAT_WS(':', @@hostname, @@port, @@server_id)",
@@ -20,7 +26,7 @@ final class ServerName {
   /// Empty when the server does not say it.
   Uint8List value = Uint8List(0);
 
-  /// column definitions that are still to come. -1: before their number.
+  /// packets before the rows that are still to come. -1: before their number.
   int _left = -1;
   bool _isRead = false;
 
@@ -37,6 +43,7 @@ final class ServerName {
       if (first == 0x00) return true;
       _left = Fields(b, at, end).lenenc();
       if (_left < 1 || _left > 0xFFFF) throw badPacket();
+      _left += _eofs;
       return false;
     }
     if (first == 0xFE && end - at < fullPacket) return true;

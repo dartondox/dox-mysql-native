@@ -37,6 +37,10 @@ final class Login {
   /// the id of the connection on the server, for KILL
   int thread = 0;
 
+  /// The server ends the column definitions and the rows with EOF packets: an
+  /// old one (before MySQL 5.7.5 and MariaDB 10.2), or some proxies.
+  bool get eofs => _caps & Caps.deprecateEof == 0;
+
   /// the server took the login
   bool ready = false;
 

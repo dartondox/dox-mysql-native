@@ -316,20 +316,17 @@ void main() {
       expect(_columns(<List<int>>[_column(name, 8)]).names, <String>[name]);
     });
 
-    test('a short definition is an error, and the reader can go on', () {
-      ColumnReader reader = ColumnReader();
+    test('a short definition is an error', () {
       List<int> whole = _column('one', 8);
       for (int n = 0; n < whole.length - 3; n++) {
         Uint8List b = Uint8List.fromList(whole);
-        reader.start(1, null, false);
+        ColumnReader reader = ColumnReader()..start(1, null, false);
         expect(
           () => reader.add(b, ByteData.sublistView(b), 0, n),
           throwsA(isA<MysqlException>()),
           reason: '$n',
         );
-        reader.clear();
       }
-      expect(_columns(three, reader: reader).names.length, 3);
     });
   });
 

@@ -57,10 +57,11 @@ Future<ServerSocket> _serve(
         7, 0, 0, 0, // connection id
         ...'abcdefgh'.codeUnits,
         0,
-        0x00, 0x80, // capabilities, low
+        0x00, 0x82, // capabilities, low
         45,
         2, 0, // status
-        0x08, 0x00, // capabilities, high (plugin auth)
+        // capabilities, high: plugin auth, and no EOF packets
+        0x08, 0x01,
         21,
         ...List<int>.filled(10, 0),
         ...'ijklmnopqrst'.codeUnits,
