@@ -15,12 +15,12 @@ name: Fuzz
 # the input that fails and the random seed. The failed inputs are uploaded,
 # but not those of the first part of the values and packets targets.
 
+# Not on main: the pull request ran it already. A new version in pubspec.yaml
+# does not start it. You can also start it by hand.
 on:
-  push:
-    branches: [main]
-    paths: ['lib/**', 'fuzz/**', 'pubspec.yaml', '.github/workflows/fuzz.yml']
   pull_request:
-    paths: ['lib/**', 'fuzz/**', 'pubspec.yaml', '.github/workflows/fuzz.yml']
+    paths: ['lib/**', 'fuzz/**', '.github/workflows/fuzz.yml']
+  workflow_dispatch:
 
 permissions:
   contents: read

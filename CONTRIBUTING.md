@@ -36,7 +36,7 @@ dart test --concurrency=1
 - `test/engine/`, `test/engine_test.dart`, `test/bad_server_test.dart`, `test/server_input_test.dart` and `test/decode_test.dart` need no database.
 - The code of the pool is in the package `dox_io` (`package:dox_io/pool.dart`). Its tests are there.
 
-CI runs the tests on Linux with MariaDB 11 and with MySQL 8.4, for each push and each pull request. For a pull request, CI also runs them on macOS (MariaDB) and on Windows (MySQL).
+CI runs the tests on Linux with MariaDB 11 and with MySQL 8.4, for each push and each pull request. For a pull request, CI also runs them on Windows (MySQL). CI does not run them on macOS. Run them on a Mac before each release.
 
 ## Fuzz tests
 
