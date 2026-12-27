@@ -161,19 +161,19 @@ base class MysqlRequest extends PoolRequest with Reply {
   }
 
   /// Reads the rows as the server sent them: the column definitions (null: the
-  /// ones of before), where each ends, if it is a MariaDB server, and the rows.
+  /// ones of before), where each ends, their [JsonText], and the rows.
   /// Gives an error, or null.
   MysqlException? readRows(List<Object?> packets) {
     try {
       if (packets case [
         Uint8List? head,
         List<Object?> ends,
-        bool maria,
+        int jsonText,
         Uint8List rows,
       ]) {
         if (head != null) {
           ColumnReader reader = ColumnReader()
-            ..start(ends.length, sql.columns, maria);
+            ..start(ends.length, sql.columns, jsonText);
           ByteData d = ByteData.sublistView(head);
           int from = 0;
           for (Object? end in ends) {

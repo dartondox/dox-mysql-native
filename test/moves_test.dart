@@ -368,7 +368,9 @@ void main() {
     MysqlNativePool pool = open(
       cache: 77,
       proxy: proxy,
-      timeout: const Duration(milliseconds: 700),
+      // the next query also waits for the KILL, on a new connection: slow on
+      // a busy machine
+      timeout: const Duration(seconds: 2),
     );
     for (int i = 0; i < 3; i++) {
       await expectLater(

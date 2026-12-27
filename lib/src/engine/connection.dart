@@ -32,8 +32,8 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
   late final MysqlSettings _settings = pool.settings! as MysqlSettings;
   final Packets _packets = Packets();
 
-  /// a MariaDB server
-  bool _maria = false;
+  /// see [Login.jsonText]
+  int _jsonText = JsonText.never;
 
   /// see [Login.eofs]
   bool _eofs = false;
@@ -97,7 +97,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
   void restore(List<Object?> state) {
     _uses = state[0]! as int;
     _count = state[1]! as int;
-    _maria = state[2]! as bool;
+    _jsonText = state[2]! as int;
     _eofs = state[3]! as bool;
     _canReset = state[4]! as bool;
   }
@@ -107,7 +107,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     for (Statement s in _statements.values) {
       s.at < 0 ? fresh.add(s.record) : moved!.use(s.at, s.used);
     }
-    return <Object?>[_uses, _count, _maria, _eofs, _canReset];
+    return <Object?>[_uses, _count, _jsonText, _eofs, _canReset];
   }
 
   // ---- the login ----
@@ -210,10 +210,10 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
   /// The login is done. The question for the name goes out with the first
   /// commands, so nobody waits for it.
   void _enter() {
-    _maria = _login.maria;
+    _jsonText = _login.jsonText;
     _eofs = _login.eofs;
     if (_settings.serverKill && _settings.unixPath == null) {
-      Uint8List sql = ServerName.sql(maria: _maria);
+      Uint8List sql = ServerName.sql(maria: _login.maria);
       _runInternal(Com.query, sql, name: ServerName(eofs: _eofs));
     } else {
       tellKey(KillKey.of(_login.thread, Uint8List(0)));
@@ -632,7 +632,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
     _left = count;
     _step = _columns;
     if (_isFirst && request.wantsRows) {
-      _reader.start(count, request.sql.columns, _maria);
+      _reader.start(count, request.sql.columns, _jsonText);
     }
   }
 

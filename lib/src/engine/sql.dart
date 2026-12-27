@@ -1,6 +1,6 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dox_convert/dox_convert.dart';
 import 'package:dox_io/pool.dart' show MovedStatements;
 import 'package:dox_mysql_native/src/engine/ddl.dart';
 import 'package:dox_mysql_native/src/engine/request.dart' show Reply;

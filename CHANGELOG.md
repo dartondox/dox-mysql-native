@@ -1,6 +1,18 @@
 ## Unreleased
 
 - Fix: after the error `Got a packet bigger than 'max_allowed_packet' bytes`, the next request could fail with `the server closed the connection`. The server closes the connection after this error. Now the pool does not give that connection to a new request. This applies to all errors with the SQL state `08S01`. A request that already waits on the same connection can still fail.
+- Faster: a text of 64 bytes or more, and JSON that is not simple, use the code of `dox_convert`. This applies to results and to parameters. Text in a result that is not ASCII uses it from 32 bytes. Shorter text uses the same code as before.
+- This package now depends on `dox_convert`.
+- Changed: on MariaDB 10.5.2 or newer, a plain TEXT column always gives a `String`, as on MySQL. This applies also to raw queries.
+  - Before, the driver decoded each TEXT value that was a JSON object or array. Thus a text like `[]` or `{"a":1}` gave a `List` or a `Map`. A model with a `String` field then failed.
+  - Now the driver decodes only the columns that the server marks as JSON: columns of the type `JSON`, and TEXT columns with a `JSON_VALID` check of their own.
+  - CAUTION: a `JSON` column that a MariaDB before 10.4.3 made has no such check, also after an upgrade of the server. It gives text now. A `JSON` column with a different `CHECK` also gives text. To find these columns, use `SHOW CREATE TABLE t`. If the column has no `json_valid` check, use `ALTER TABLE t MODIFY c JSON`. Write the `NULL`, `DEFAULT` and `COMMENT` parts of the column again in that statement.
+  - The server also marks the result of most JSON functions, for example `JSON_EXTRACT` and `JSON_ARRAYAGG`. A `JSON` column in a view, a subquery or a `UNION` of JSON columns keeps its mark.
+  - These results are now text: `CAST(j AS CHAR)`, `CONCAT(j)`, `GROUP_CONCAT(j)`, `JSON_UNQUOTE`, `JSON_VALUE` and `JSON_KEYS`. `COALESCE(j, '{}')`, `IFNULL(j, '[]')` and a `UNION` of a JSON column with a TEXT column are also text.
+  - These results are also text now: user variables, `JSON` variables of a procedure, stored functions that return `JSON`, and `JSON` columns of `JSON_TABLE`.
+  - `CREATE TABLE ... AS SELECT` does not always keep the `JSON` type. If the new column is LONGTEXT with no check, it gives text.
+  - To get the old result, use `jsonDecode()` on the text, or change the column to the type `JSON`.
+  - An older MariaDB server, or a proxy that does not send the marks, gives the same results as before.
 
 ## 3.3.0-alpha.1
 

@@ -30,6 +30,7 @@ To see what is ready and what may still change, read [Status and roadmap](https:
 - Your models and queries stay in Dart. You do not change any config.
 - Errors are `MysqlException`, with `message`, `code` and `sqlState`. For a server error, `code` is the MySQL error number (eg. 1062 for a duplicate key) and `sqlState` is the 5 character SQLSTATE. For other errors both are null.
 - Works with MySQL 8.4 (`caching_sha2_password` login) and MariaDB 11.
+- `JSON` columns come back decoded, and TEXT columns come back as a `String`. See [JSON on MariaDB](#json-on-mariadb).
 
 ## Use it
 
@@ -65,6 +66,17 @@ for (MysqlNativeRow row in result.rows) {
 - A `MysqlNativeRow` is a `Map<String, dynamic>`. All rows of a query share one column index, so a row is faster to make and smaller than a plain map.
 - It acts like a normal map. You can change it, and the other rows do not change.
 - It is not a `LinkedHashMap`, so Dart cannot send it to an isolate of another isolate group (`Isolate.spawnUri`). `Map.of(row)` gives a plain map. The rows of `query` and `stream` are plain maps.
+
+### JSON on MariaDB
+
+MariaDB keeps a `JSON` column as LONGTEXT. MariaDB 10.5.2 and newer mark the JSON columns of a result, and the driver decodes only those columns. A plain TEXT column always gives a `String`, also when its text is `[]` or `{"a":1}`.
+
+- The server marks columns of the type `JSON`, TEXT columns with a `JSON_VALID` check of their own, and the results of most JSON functions.
+- The mark comes from the `json_valid` check of the column. A `JSON` column that a MariaDB before 10.4.3 made has no such check, also after an upgrade of the server. A `JSON` column with a different `CHECK` has none too. They give a `String`. To add the check, use `ALTER TABLE t MODIFY c JSON`. Write the `NULL`, `DEFAULT` and `COMMENT` parts of the column again in that statement.
+- The server does not mark some expressions, for example `COALESCE(j, '{}')`, `JSON_UNQUOTE(...)` and `CAST(j AS CHAR)`. They give a `String`. Use `jsonDecode()` on it.
+- In a marked column, the driver decodes objects and arrays. Other JSON values, for example `5` or `"a"`, stay text. MySQL gives them decoded.
+- A marked VARCHAR stays text. An example is the result of `JSON_OBJECT('a', 1)`, which is short.
+- MariaDB before 10.5.2 does not send the marks. Some proxies also do not send them. Then the driver decodes each TEXT value that is a JSON object or array, also in a plain TEXT column.
 
 ### Pool settings
 
@@ -122,8 +134,8 @@ The login with `caching_sha2_password` without TLS uses the same library, to enc
 ## Build your program
 
 - `dart run` and `dart test` operate as usual.
-- For a release, use `dart build cli`. It writes the program into `build/cli/<system>/bundle/bin/` and the TLS library into `build/cli/<system>/bundle/lib/`. Keep the `bin` folder and the `lib` folder together.
-- `dart compile exe` and `dart compile aot-snapshot` do not build a program that uses this package. `dox_io` has a build hook, and Dart stops with this message: `'dart compile' does not support build hooks, use 'dart build' instead.`
+- For a release, use `dart build cli`. It writes the program into `build/cli/<system>/bundle/bin/` and the native libraries (TLS, text and JSON) into `build/cli/<system>/bundle/lib/`. Keep the `bin` folder and the `lib` folder together.
+- `dart compile exe` and `dart compile aot-snapshot` do not build a program that uses this package. `dox_io` and `dox_convert` have a build hook, and Dart stops with this message: `'dart compile' does not support build hooks, use 'dart build' instead.`
 
 ## Features
 
@@ -162,7 +174,7 @@ The code that reads bytes from the server has fuzz targets in `fuzz/`. One file 
 
 - `replies`: a server on a loopback port sends changed bytes as the answers to the requests of a connection. The input has some requests: queries, queries with fast rows, prepared statements, streams, `execute` calls and transactions. Each request must end with a result or with a `MysqlException`. No other error is permitted. The bytes all at once and the bytes in small pieces must give the same result. The values of the rows go through the decoders.
 - `login`: the same server sends changed bytes from the first packet of a connection: the greeting, a switch of the login plugin, the two paths of `caching_sha2_password`, the RSA key, errors, and the name of the server. The checks are those of `replies`.
-- `values`: the code that makes Dart values from columns and rows, in the text format and in the binary format, with the [covfuzz](https://pub.dev/packages/covfuzz) package. A row gives values or a `MysqlException`. JSON and text values must be the same as from the Dart decoders. Values that the target writes as a server does must come back the same, and a row that is cut must be an error.
+- `values`: the code that makes Dart values from columns and rows, in the text format and in the binary format, with the [covfuzz](https://pub.dev/packages/covfuzz) package. The target also reads the input as a column definition. A row gives values or a `MysqlException`. JSON and text values must be the same as from the Dart decoders. Values that the target writes as a server does must come back the same, and a row that is cut must be an error.
 - `packets`: the code that finds the packets in the bytes, also with covfuzz. The bytes in pieces must give the same packets as the bytes all at once. Lengths never read after the end. A packet that the driver writes must come back the same, also when its payload is in parts.
 
 To run one target locally:
@@ -177,7 +189,7 @@ dart run --enable-vm-service=0 --no-pause-isolates-on-exit fuzz/packets.dart
 - The first argument is the random seed. The default is the time. The second argument is the run time in seconds. The default is 60.
 - The seeds are the files in `fuzz/corpus/<target>/`. The files with `real_` in their names are the bytes of a MySQL 8.4 server or of a MariaDB 11 server. Each target runs its seeds first. Commit a new seed there only when it is useful.
 - Before a run, each target makes sure that a good seed gives its rows or its packets. Thus a target that reads nothing fails.
-- The `replies` input is: one byte for the piece size, one byte for the request count (bit 7: the server is MariaDB), one byte for each request, then the server bytes. The `login` input is: one byte for the piece size, one byte for the count of queries, then the server bytes.
+- The `replies` input is: one byte for the piece size, one byte for the request count (bit 7: the server is MariaDB, bits 6 and 7: it also marks its JSON columns), one byte for each request, then the server bytes. The `login` input is: one byte for the piece size, one byte for the count of queries, then the server bytes.
 - In the `packets` target, a full part of a packet has 1024 bytes (the real size is 0xFFFFFF). Thus small inputs get to the code that joins the parts.
 - A failure stops the run. The log shows the input, a smaller input and the random seed. The inputs are in `fuzz/artifacts/<target>/`.
 - To log each new type of failure and then continue, set `FUZZ_KEEP_GOING=1` (`replies` and `login`).

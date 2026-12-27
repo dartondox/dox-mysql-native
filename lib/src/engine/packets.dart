@@ -1,6 +1,6 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dox_convert/dox_convert.dart';
 import 'package:dox_mysql_native/src/exceptions.dart';
 
 /// The most bytes in one packet. A payload of this size or more comes in
@@ -35,6 +35,13 @@ abstract final class Caps {
       pluginAuth |
       pluginAuthLenenc |
       deprecateEof;
+}
+
+/// The capability bits that only MariaDB has. They go in 4 bytes of their own.
+abstract final class MariaCaps {
+  /// Each column definition has one more field, eg. that its text is JSON:
+  /// MariaDB 10.5.2 or newer.
+  static const int extendedMetadata = 1 << 3;
 }
 
 /// The commands that this client sends.

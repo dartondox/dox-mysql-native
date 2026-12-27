@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:dox_mysql_native/src/engine/login.dart';
 import 'package:dox_mysql_native/src/engine/packets.dart';
+import 'package:dox_mysql_native/src/engine/values.dart' show JsonText;
 import 'package:dox_mysql_native/src/exceptions.dart';
 import 'package:test/test.dart';
 
@@ -13,6 +14,7 @@ Uint8List _greeting({
   int caps = _all,
   String version = '8.4.0',
   String plugin = 'mysql_native_password',
+  int mariaCaps = 0,
 }) => Uint8List.fromList(<int>[
   10,
   ...version.codeUnits,
@@ -20,7 +22,8 @@ Uint8List _greeting({
   ...'abcdefgh'.codeUnits,
   ...<int>[0, caps & 0xFF, caps >> 8 & 0xFF, 45, 2, 0],
   ...<int>[caps >> 16 & 0xFF, caps >> 24 & 0xFF, 21],
-  ...Uint8List(10),
+  ...Uint8List(6),
+  ...<int>[for (int i = 0; i < 32; i += 8) mariaCaps >> i & 0xFF],
   ...'ijklmnopqrst'.codeUnits,
   0,
   ...plugin.codeUnits,
@@ -98,6 +101,35 @@ void main() {
       () => login().greet(_greeting(caps: _all & ~Caps.ssl), tls: true),
       _fails('the server does not support TLS'),
     );
+  });
+
+  test('MariaDB is asked for the extra field of the columns', () {
+    const int maria = _all & ~Caps.longPassword;
+    // the capabilities of MariaDB 11.8, 10.4 and 10.5, and what goes back
+    for (var (String version, int caps, int mariaCaps, int sent, int jsonText)
+        in <(String, int, int, int, int)>[
+          ('11.8.10-MariaDB', maria, 0x3d, 8, JsonText.marked),
+          ('5.5.5-10.5.29-MariaDB', maria, 0x0f, 8, JsonText.marked),
+          ('5.5.5-10.4.34-MariaDB', maria, 0x07, 0, JsonText.guessed),
+          // with LONG_PASSWORD the bytes are a filler
+          ('11.8.10-MariaDB', _all, 0x3d, 0, JsonText.guessed),
+          ('8.4.0', _all, 0x3d, 0, JsonText.never),
+          ('8.4.0', maria, 0x3d, 0, JsonText.never),
+        ]) {
+      for (bool tls in <bool>[false, true]) {
+        Login l = login()
+          ..greet(
+            _greeting(caps: caps, version: version, mariaCaps: mariaCaps),
+            tls: tls,
+          );
+        String why = '$version ${caps & 1} TLS: $tls';
+        expect(l.jsonText, jsonText, reason: why);
+        Uint8List b = tls ? l.sslRequest : l.response;
+        expect(b.sublist(9, 28), Uint8List(19), reason: why);
+        expect(b.sublist(28, 32), <int>[sent, 0, 0, 0], reason: why);
+        expect(l.response.sublist(0, 32), b.sublist(0, 32), reason: why);
+      }
+    }
   });
 
   test('bad greetings', () {
