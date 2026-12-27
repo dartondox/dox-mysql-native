@@ -1,4 +1,4 @@
-## Unreleased
+## 3.3.0-alpha.2
 
 - Fix: after the error `Got a packet bigger than 'max_allowed_packet' bytes`, the next request could fail with `the server closed the connection`. The server closes the connection after this error. Now the pool does not give that connection to a new request. This applies to all errors with the SQL state `08S01`. A request that already waits on the same connection can still fail.
 - Faster: a text of 64 bytes or more, and JSON that is not simple, use the code of `dox_convert`. This applies to results and to parameters. Text in a result that is not ASCII uses it from 32 bytes. Shorter text uses the same code as before.
