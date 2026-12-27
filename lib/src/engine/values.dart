@@ -3,6 +3,20 @@ import 'dart:typed_data';
 import 'package:dox_mysql_native/src/engine/json.dart';
 import 'package:dox_mysql_native/src/engine/packets.dart';
 
+/// How a server says that a TEXT column is JSON.
+abstract final class JsonText {
+  /// MySQL: JSON has a type of its own, so TEXT is only text
+  static const int never = 0;
+
+  /// MariaDB before 10.5.2, or behind some proxies: it does not say it, so
+  /// each value that is a JSON object or array is taken as JSON
+  static const int guessed = 1;
+
+  /// MariaDB: the column definition has a field for it, see
+  /// [MariaCaps.extendedMetadata]
+  static const int marked = 2;
+}
+
 /// What a column gives in Dart.
 abstract final class Kind {
   static const int text = 0;
@@ -12,12 +26,13 @@ abstract final class Kind {
   static const int date = 4;
   static const int json = 5;
 
-  /// MariaDB keeps JSON in LONGTEXT: text that can be JSON
+  /// MariaDB keeps JSON in LONGTEXT: an object or array is decoded
   static const int longText = 6;
   static const int bytes = 7;
 
-  /// The kind from a column definition. [maria]: a MariaDB server.
-  static int of(int type, int charset, int length, int flags, bool maria) {
+  /// The kind from a column definition. [isJson]: a TEXT column can
+  /// have JSON.
+  static int of(int type, int charset, int length, int flags, bool isJson) {
     bool binary = charset == 63;
     return switch (type) {
       1 when length == 1 => bool_, // TINYINT(1)
@@ -33,7 +48,7 @@ abstract final class Kind {
       >= 249 && <= 252 =>
         binary
             ? bytes
-            : maria
+            : isJson
             ? longText
             : text,
       16 || 255 => bytes, // BIT, GEOMETRY
@@ -83,8 +98,14 @@ abstract final class Wire {
 
 /// The columns of one result: the bytes they came in, and what they say.
 final class Columns {
-  Columns(this.head, this.ends, this.names, this.kinds, this.wires, this.maria)
-    : _data = ByteData.sublistView(head),
+  Columns(
+    this.head,
+    this.ends,
+    this.names,
+    this.kinds,
+    this.wires,
+    this.jsonText,
+  ) : _data = ByteData.sublistView(head),
       index = _indexOf(names),
       _seen = List<String?>.filled(names.length, null);
 
@@ -100,8 +121,9 @@ final class Columns {
   final Uint8List kinds;
   final Uint8List wires;
 
-  /// from a MariaDB server: it has other kinds
-  final bool maria;
+  /// the [JsonText] of the server: with another one, the same bytes can mean
+  /// other kinds
+  final int jsonText;
 
   int get length => kinds.length;
 
@@ -154,7 +176,7 @@ final class Columns {
 final class ColumnReader {
   /// null: the columns differ from the known ones
   Columns? _known;
-  bool _maria = false;
+  int _jsonText = JsonText.never;
   int _count = 0;
   int _at = 0;
 
@@ -165,11 +187,12 @@ final class ColumnReader {
   List<int> _wires = <int>[];
 
   /// [count] definitions come. [known]: the columns of the last time.
-  void start(int count, Columns? known, bool maria) {
+  void start(int count, Columns? known, int jsonText) {
     _count = count;
-    _maria = maria;
+    _jsonText = jsonText;
     _at = 0;
-    bool same = known != null && known.length == count && known.maria == maria;
+    bool same =
+        known != null && known.length == count && known.jsonText == jsonText;
     _known = same ? known : null;
   }
 
@@ -193,7 +216,7 @@ final class ColumnReader {
       List<String>.unmodifiable(_names),
       Uint8List.fromList(_kinds),
       Uint8List.fromList(_wires),
-      _maria,
+      _jsonText,
     );
     _ends = <int>[];
     _names = <String>[];
@@ -218,19 +241,39 @@ final class ColumnReader {
       f.skipString(); // catalog, schema, table, org_table
     }
     Uint8List name = f.string();
-    f
-      ..skipString() // org_name
-      ..lenenc(); // the length of the fields after it
+    f.skipString(); // org_name
+    bool isJson = _jsonText == JsonText.marked
+        ? _isJson(f)
+        : _jsonText == JsonText.guessed;
+    f.lenenc(); // the length of the fields after it
     int charset = f.u16();
     int length = f.u32();
     int type = f.u8();
     int flags = f.u16();
-    int kind = Kind.of(type, charset, length, flags, _maria);
+    int kind = Kind.of(type, charset, length, flags, isJson);
     _names.add(TextCell.text(name, 0, name.length));
     _kinds.add(kind);
     _wires.add(Wire.of(type, kind, flags & 32 != 0));
     _head.add(Uint8List.sublistView(b, at, end));
     _ends.add(_head.length);
+  }
+
+  /// Reads the extra field of MariaDB: pairs of a number and a text. True: it
+  /// has the format (1) `json`.
+  static bool _isJson(Fields f) {
+    int size = f.lenenc();
+    int at = f.at;
+    f.skip(size);
+    Fields pairs = Fields(f.b, at, f.at);
+    bool isJson = false;
+    while (pairs.left > 0) {
+      int key = pairs.u8();
+      Uint8List value = pairs.string();
+      if (key == 1 && String.fromCharCodes(value) == 'json') {
+        isJson = true;
+      }
+    }
+    return isJson;
   }
 
   /// True when the head of [known] has from [from] to [to] the bytes of [b]

@@ -32,6 +32,7 @@ class LoginTarget extends AsyncFuzzTarget {
     for (String real in <String>['mysql_sha2_full', 'mysql', 'maria']) {
       await mustGive(server, 'login/real_${real}_rows', 2, typesRow);
     }
+    await mustGive(server, 'login/real_maria_rows', 2, markedRow);
   }
 
   @override

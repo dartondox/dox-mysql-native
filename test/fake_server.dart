@@ -18,10 +18,11 @@ List<int> lenenc(List<int> b) {
   return <int>[...out.out.sublist(0, out.len), ...b];
 }
 
-/// a column definition
-List<int> column(String name, int type) => <int>[
+/// a column definition. [extra]: the extra field of MariaDB.
+List<int> column(String name, int type, {List<int>? extra}) => <int>[
   for (String part in <String>['def', 'db', 't', 't', name, name])
     ...lenenc(part.codeUnits),
+  if (extra != null) ...lenenc(extra),
   ...<int>[0x0c, 45, 0, 0, 0, 0, 0, type, 0, 0, 0, 0, 0],
 ];
 
@@ -56,6 +57,10 @@ final class FakeServer {
   SecurityContext? tls;
   String plugin = 'mysql_native_password';
   int caps = 0xFFFFFFFF & ~Caps.ssl;
+  String version = '8.4.0';
+
+  /// its [MariaCaps]
+  int mariaCaps = 0;
 
   /// bytes right behind the greeting
   List<int> behindGreeting = const <int>[];
@@ -112,12 +117,13 @@ final class FakeServer {
       socket.add(<int>[
         ...frame(0, <int>[
           10,
-          ...'8.4.0'.codeUnits,
+          ...version.codeUnits,
           ...<int>[0, 7, 0, 0, 0],
           ...'abcdefgh'.codeUnits,
           ...<int>[0, caps & 0xFF, caps >> 8 & 0xFF, 45, 2, 0],
           ...<int>[caps >> 16 & 0xFF, caps >> 24 & 0xFF, 21],
-          ...Uint8List(10),
+          ...Uint8List(6),
+          ...<int>[mariaCaps, 0, 0, 0],
           ...'ijklmnopqrst'.codeUnits,
           0,
           ...plugin.codeUnits,
@@ -135,7 +141,7 @@ final class FakeServer {
       while (true) {
         Uint8List payload = await client.next();
         String text = String.fromCharCodes(payload);
-        if (text.substring(1) == 'SELECT @@server_uuid') {
+        if (text.contains('@@server_')) {
           names++;
           bool eofs = caps & Caps.deprecateEof == 0;
           client.answer(oneText(name().codeUnits, eofs: eofs));

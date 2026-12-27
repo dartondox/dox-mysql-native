@@ -22,21 +22,26 @@ List<int> _column(
   int flags = 0,
   int charset = 45,
   int length = 0,
+  List<int>? extra,
 }) => <int>[
   for (String part in <String>['def', 'db', 't', 't', name, name])
     ..._str(part.codeUnits),
+  if (extra != null) ..._str(extra),
   ...<int>[0x0c, charset, 0, length, 0, 0, 0, type],
   ...<int>[flags & 0xFF, flags >> 8, 0, 0, 0],
 ];
 
+/// what MariaDB 10.5.2 and newer say of a JSON column in the extra field
+const List<int> _json = <int>[1, 4, 0x6a, 0x73, 0x6f, 0x6e];
+
 Columns _columns(
   List<List<int>> definitions, {
   Columns? known,
-  bool maria = false,
+  int jsonText = JsonText.never,
   ColumnReader? reader,
 }) {
   reader ??= ColumnReader();
-  reader.start(definitions.length, known, maria);
+  reader.start(definitions.length, known, jsonText);
   Columns? columns;
   for (List<int> definition in definitions) {
     expect(columns, isNull);
@@ -90,8 +95,8 @@ Object? _binary(int type, List<int> value, {int flags = 0, int length = 0}) =>
 
 void main() {
   test('the kinds of columns', () {
-    int of(int type, int charset, int length, int flags, [bool maria = true]) =>
-        Kind.of(type, charset, length, flags, maria);
+    int of(int type, int charset, int length, int flags, [bool json = true]) =>
+        Kind.of(type, charset, length, flags, json);
     expect(of(1, 63, 1, 0), Kind.bool_);
     expect(of(1, 63, 4, 0), Kind.int_);
     expect(of(246, 63, 10, 0), Kind.double_);
@@ -238,7 +243,7 @@ void main() {
       _column('b', 252, charset: 63),
       _column('j', 245, charset: 63),
       _column('l', 252),
-    ], maria: true);
+    ], jsonText: JsonText.guessed);
     String long = 'x' * 70000;
     List<Object?> values = _rowOnce(columns, <int>[
       ..._str(long.codeUnits),
@@ -255,6 +260,70 @@ void main() {
       <int>[1],
     ]);
     expect(values[2], isA<Uint8List>());
+  });
+
+  group('the extra field of MariaDB', () {
+    int kindOf(List<int> extra, {int type = 252, int charset = 45}) => _columns(
+      <List<int>>[_column('c', type, charset: charset, extra: extra)],
+      jsonText: JsonText.marked,
+    ).kinds.single;
+
+    test('only a TEXT column with the format json is JSON', () {
+      expect(kindOf(_json), Kind.longText);
+      // with a data type in front, and one that is not known behind
+      expect(kindOf(<int>[0, 1, 0x78, ..._json, 9, 2, 1, 1]), Kind.longText);
+      expect(kindOf(const <int>[]), Kind.text);
+      // the data type json, and other formats
+      expect(kindOf(<int>[0, ..._json.skip(1)]), Kind.text);
+      expect(kindOf(<int>[1, 3, 0x6a, 0x73, 0x6f]), Kind.text);
+      expect(kindOf(<int>[1, 0]), Kind.text);
+      expect(kindOf(_json, charset: 63), Kind.bytes);
+      // a VARCHAR, eg. JSON_OBJECT('a', 1): text, as before
+      expect(kindOf(_json, type: 253), Kind.text);
+    });
+
+    test('the fields behind it are read from their place', () {
+      Columns columns = _columns(<List<int>>[
+        _column('j', 252, extra: _json),
+        _column('t', 252, extra: const <int>[]),
+        _column('n', 8, extra: const <int>[], flags: _unsigned),
+      ], jsonText: JsonText.marked);
+      expect(columns.names, <String>['j', 't', 'n']);
+      expect(
+        _rowOnce(columns, <int>[
+          for (String s in <String>['[1]', '[1]', '5']) ..._str(s.codeUnits),
+        ]),
+        <Object?>[
+          <int>[1],
+          '[1]',
+          5,
+        ],
+      );
+    });
+
+    test('bad pairs, and a cut definition, are an error', () {
+      Matcher fails = throwsA(isA<MysqlException>());
+      for (List<int> extra in <List<int>>[
+        <int>[1],
+        <int>[1, 5, ..._json.skip(2)],
+        <int>[..._json, 1],
+        <int>[1, 0xFF],
+        <int>[1, 0xFB],
+        <int>[1, 0xFE, 255, 255, 255, 255, 255, 255, 255, 0x7F],
+        <int>[1, 0xFE, 255, 255, 255, 255, 255, 255, 255, 255],
+      ]) {
+        expect(() => kindOf(extra), fails, reason: '$extra');
+      }
+      Uint8List b = Uint8List.fromList(_column('c', 252, extra: _json));
+      for (int n = 0; n < b.length - 3; n++) {
+        ColumnReader reader = ColumnReader()..start(1, null, JsonText.marked);
+        expect(
+          () => reader.add(b, ByteData.sublistView(b), 0, n),
+          fails,
+          reason: '$n',
+        );
+      }
+    });
   });
 
   test('a length over the packet is an error', () {
@@ -286,7 +355,10 @@ void main() {
       expect(first.names, <String>['one', 'two', 'three']);
       expect(_columns(three, known: first), same(first));
       // another server, or fewer columns
-      expect(_columns(three, known: first, maria: true), isNot(same(first)));
+      expect(
+        _columns(three, known: first, jsonText: JsonText.guessed),
+        isNot(same(first)),
+      );
       expect(_columns(three.sublist(0, 2), known: first).names, <String>[
         'one',
         'two',
@@ -320,7 +392,7 @@ void main() {
       List<int> whole = _column('one', 8);
       for (int n = 0; n < whole.length - 3; n++) {
         Uint8List b = Uint8List.fromList(whole);
-        ColumnReader reader = ColumnReader()..start(1, null, false);
+        ColumnReader reader = ColumnReader()..start(1, null, JsonText.never);
         expect(
           () => reader.add(b, ByteData.sublistView(b), 0, n),
           throwsA(isA<MysqlException>()),

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dox_io/tls.dart';
 import 'package:dox_mysql_native/src/engine/packets.dart';
 import 'package:dox_mysql_native/src/engine/params.dart';
+import 'package:dox_mysql_native/src/engine/values.dart' show JsonText;
 import 'package:dox_mysql_native/src/exceptions.dart';
 
 /// The login of one connection, with no socket: it takes the payloads of the
@@ -41,10 +42,18 @@ final class Login {
   /// old one (before MySQL 5.7.5 and MariaDB 10.2), or some proxies.
   bool get eofs => _caps & Caps.deprecateEof == 0;
 
+  /// How this server says that a TEXT column is JSON, see [JsonText].
+  int get jsonText => !maria
+      ? JsonText.never
+      : _mariaCaps & MariaCaps.extendedMetadata != 0
+      ? JsonText.marked
+      : JsonText.guessed;
+
   /// the server took the login
   bool ready = false;
 
   int _caps = 0;
+  int _mariaCaps = 0;
   String _plugin = '';
   Uint8List _nonce = Uint8List(0);
 
@@ -60,6 +69,7 @@ final class Login {
       throw errorOf(payload, 0, payload.length);
     }
     int caps;
+    int mariaCaps = 0;
     String plugin = '';
     try {
       Fields f = Fields.of(payload);
@@ -74,7 +84,8 @@ final class Login {
         f.skip(3); // charset, status
         caps |= f.u16() << 16;
         int size = f.u8() - 8;
-        f.skip(10);
+        f.skip(6);
+        mariaCaps = f.u32();
         if (caps & Caps.secureConnection != 0) {
           if (size < 13) size = 13;
           if (size > f.left) size = f.left;
@@ -91,8 +102,11 @@ final class Login {
       throw MysqlException('dox_mysql_native: the server does not support TLS');
     }
     _plugin = plugin == _sha2 ? _sha2 : _native;
-    // MariaDB leaves out LONG_PASSWORD: then the login has its extra
-    // capabilities (we ask for none)
+    // MariaDB leaves out LONG_PASSWORD: then the greeting and the login have
+    // its extra capabilities. Else those bytes are only a filler.
+    _mariaCaps = maria && caps & Caps.longPassword == 0
+        ? mariaCaps & MariaCaps.extendedMetadata
+        : 0;
     _caps =
         caps &
             (Caps.client |
@@ -116,7 +130,8 @@ final class Login {
       ..u32(_caps)
       ..u32(16 * 1024 * 1024) // the largest packet
       ..u8(45) // utf8mb4
-      ..bytes(Uint8List(23))
+      ..bytes(Uint8List(19))
+      ..u32(_mariaCaps)
       ..bytes(utf8.encode(user))
       ..u8(0);
     Uint8List auth = _scramble()!;

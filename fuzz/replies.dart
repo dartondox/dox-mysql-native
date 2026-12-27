@@ -8,7 +8,8 @@ import 'src/wire.dart';
 /// Bytes of a server as the answers to the requests of a connection, through
 /// a socket on a loopback port: the read loop needs the socket and the poller.
 /// Input: byte 0 the size of the pieces, byte 1 how many requests (bits 0 to
-/// 2: 1 to 8) and if the server is a MariaDB (bit 7), then one byte for each
+/// 2: 1 to 8), if the server is a MariaDB (bit 7) and if it is one that marks
+/// its JSON columns (bit 6, only with bit 7), then one byte for each
 /// request (see [FakeServer.run]), then the bytes of the server.
 /// - Each request ends, with a result or with a `MysqlException`. No other
 ///   error, and none that no code catches.
@@ -28,12 +29,17 @@ class RepliesTarget extends AsyncFuzzTarget {
   @override
   Future<void> setUp() async {
     await server.start();
-    for (String real in <String>['real_mysql', 'real_maria']) {
-      server.maria = real == 'real_maria';
+    const String marked = 'real_maria_marked';
+    for (String real in <String>['real_mysql', 'real_maria', marked]) {
+      server
+        ..maria = real != 'real_mysql'
+        ..marks = real == marked;
       await mustGive(server, 'replies/${real}_types', 3, typesRow);
       await mustGive(server, 'replies/${real}_prepared_types', 3, typesRow);
       await mustGive(server, 'replies/${real}_stream_5_rows', 3, streamRows);
     }
+    await mustGive(server, 'replies/${marked}_types', 3, markedRow);
+    await mustGive(server, 'replies/${marked}_prepared_types', 3, markedRow);
   }
 
   @override
@@ -53,7 +59,9 @@ class RepliesTarget extends AsyncFuzzTarget {
     if (input.length < 2) return;
     int count = input[1] % 8 + 1;
     if (input.length < 2 + count) return;
-    server.maria = input[1] & 0x80 != 0;
+    server
+      ..maria = input[1] & 0x80 != 0
+      ..marks = input[1] & 0xC0 == 0xC0;
     List<int> setup = input.sublist(2, 2 + count);
     Uint8List stream = Uint8List.sublistView(input, 2 + count);
     List<String> whole = await server.run(setup, stream, max(1, stream.length));

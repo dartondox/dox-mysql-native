@@ -47,6 +47,10 @@ const String typesRow =
     'n: 2024-05-06 07:08:09.123456Z, o: 2024-05-06 07:08:09.000Z, '
     'p: -26:03:04.500';
 
+/// Another part of it, from a MariaDB that marks its JSON columns: `y` is a
+/// LONGTEXT, so it stays text.
+const String markedRow = 'x: abc, y: [1, {"a": true}], z: 255}';
+
 /// The rows of the seeds with `stream_5_rows` in their names.
 const String streamRows =
     'stream: [{g: 1, t: r1}, {g: 2, t: r2}, {g: 3, t: r3}, {g: 4, t: r4}, '
@@ -95,6 +99,12 @@ const List<String> protocolWords = <String>[
       '\x0c\x80\x00\x00\x00\x00',
   '\x17\x00\x00\x02\x03def\x00\x00\x00\x01c\x00\x0c\x2d\x00\x04\x00\x00\x00'
       '\xf5\x90\x00\x00\x00\x00',
+  // the same with the extra field of MariaDB: none, and JSON
+  '\x18\x00\x00\x02\x03def\x00\x00\x00\x01c\x00\x00\x0c\x2d\x00\x04\x00\x00\x00'
+      '\xfc\x00\x00\x00\x00\x00',
+  '\x1e\x00\x00\x02\x03def\x00\x00\x00\x01c\x00\x06\x01\x04json\x0c\x2d\x00'
+      '\x04\x00\x00\x00\xfc\x00\x00\x00\x00\x00',
+  '\x06\x01\x04json',
   // rows: a text, a NULL, a binary row with an int
   '\x02\x00\x00\x03\x01x',
   '\x01\x00\x00\x03\xfb',

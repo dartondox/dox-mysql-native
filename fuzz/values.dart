@@ -15,12 +15,14 @@ import 'src/fuzz_target.dart';
 import 'src/wire.dart';
 
 /// The code that makes Dart values of the columns and the rows of a result,
-/// with no connection. An input has three uses:
+/// with no connection. An input has four uses:
 /// - Columns and a row: byte 0 is the number of columns (0 to 8), then 4
 ///   bytes for each (type, 2 bytes of flags, charset and length), and the
 ///   rest is one row. The row is read in the text and in the binary format,
-///   for MySQL and for MariaDB: values, or a `MysqlException`. The fast rows
-///   and the plain maps must give the same values.
+///   for each [JsonText]: values, or a `MysqlException`. The fast rows and the
+///   plain maps must give the same values. With [JsonText.marked], each column
+///   has the extra field of MariaDB: `json` when bit 7 of its flags is set.
+/// - All of it as one column definition: a column, or a `MysqlException`.
 /// - The rest as one cell: JSON, LONGTEXT and text must give what the Dart
 ///   decoders give.
 /// - Values made of the bytes are written like a server writes them, in both
@@ -45,20 +47,33 @@ class ValuesTarget extends FuzzTarget<Uint8List> {
   void prove() {
     Uint8List seed = File('fuzz/corpus/values/text_row_values')
         .readAsBytesSync();
-    String got = '${_rows(seed, binary: false, maria: false)}';
+    String got = '${_rows(seed, binary: false, json: JsonText.never)}';
     if (got != _proof) throw StateError('the target is broken: $got');
   }
+
+  static const List<int> _all = <int>[
+    JsonText.never,
+    JsonText.guessed,
+    JsonText.marked,
+  ];
 
   static const String _proof = '[42, hello, 3.5]';
 
   @override
   void check(Uint8List input) {
     if (input.isEmpty) return;
-    for (int i = 0; i < 4; i++) {
+    for (int json in _all) {
+      for (bool binary in <bool>[false, true]) {
+        try {
+          _rows(input, binary: binary, json: json);
+        } on MysqlException {
+          // a row that does not fit to its columns
+        }
+      }
       try {
-        _rows(input, binary: i & 1 != 0, maria: i & 2 != 0);
+        _columns(<Uint8List>[input], json);
       } on MysqlException {
-        // a row that does not fit to its columns
+        // no column definition
       }
     }
     _cell(
@@ -72,12 +87,21 @@ class ValuesTarget extends FuzzTarget<Uint8List> {
     ..lenenc(b.length)
     ..bytes(b);
 
-  /// A column definition with the name `c[i]`.
-  static Uint8List _column(int i, int type, int flags, int charset, int size) {
+  /// A column definition with the name `c[i]`. [extra]: the extra field of
+  /// MariaDB.
+  static Uint8List _column(
+    int i,
+    int type,
+    int flags,
+    int charset,
+    int size, [
+    List<int>? extra,
+  ]) {
     PacketBuffer out = PacketBuffer();
     for (String part in <String>['def', 'db', 't', 't', 'c$i', 'c$i']) {
       _string(out, part.codeUnits);
     }
+    if (extra != null) _string(out, extra);
     out
       ..u8(0x0c)
       ..u8(charset)
@@ -90,9 +114,8 @@ class ValuesTarget extends FuzzTarget<Uint8List> {
     return out.take();
   }
 
-  static Columns _columns(List<Uint8List> definitions, bool maria) {
-    ColumnReader reader = ColumnReader()
-      ..start(definitions.length, null, maria);
+  static Columns _columns(List<Uint8List> definitions, int json) {
+    ColumnReader reader = ColumnReader()..start(definitions.length, null, json);
     Columns? columns;
     for (Uint8List b in definitions) {
       columns = reader.add(b, ByteData.sublistView(b), 0, b.length);
@@ -125,7 +148,7 @@ class ValuesTarget extends FuzzTarget<Uint8List> {
   static List<Object?> _rows(
     Uint8List input, {
     required bool binary,
-    required bool maria,
+    required int json,
   }) {
     int count = input[0] % 9;
     // a result has one column or more
@@ -138,8 +161,13 @@ class ValuesTarget extends FuzzTarget<Uint8List> {
           input[2 + i * 4] | input[3 + i * 4] << 8,
           input[4 + i * 4] & 1 == 0 ? 45 : 63,
           input[4 + i * 4] >> 1,
+          json != JsonText.marked
+              ? null
+              : input[2 + i * 4] & 0x80 != 0
+              ? _json
+              : const <int>[],
         ),
-    ], maria);
+    ], json);
     int at = 1 + count * 4;
     // the connection refuses another first byte before the row is read
     if (binary && (at == input.length || input[at] != 0)) {
@@ -147,6 +175,8 @@ class ValuesTarget extends FuzzTarget<Uint8List> {
     }
     return _read(columns, input, at, input.length, binary);
   }
+
+  static const List<int> _json = <int>[1, 4, 0x6a, 0x73, 0x6f, 0x6e];
 
   static void _cell(Uint8List b) {
     String text = utf8.decode(b, allowMalformed: true);
@@ -284,8 +314,8 @@ class ValuesTarget extends FuzzTarget<Uint8List> {
     binary
       ..bytes(bits)
       ..bytes(values.take());
-    for (bool maria in <bool>[false, true]) {
-      Columns columns = _columns(definitions, maria);
+    for (int json in <int>[JsonText.never, JsonText.guessed]) {
+      Columns columns = _columns(definitions, json);
       for (PacketBuffer row in <PacketBuffer>[text, binary]) {
         // not at the start of the buffer, and the bytes after it are of the
         // next packet
@@ -299,7 +329,7 @@ class ValuesTarget extends FuzzTarget<Uint8List> {
         List<Object?> got = _read(columns, b, 1, end, isBinary);
         if (_shapes(got) != _shapes(want)) {
           throw StateError(
-            'binary: $isBinary, MariaDB: $maria, the values come back as '
+            'binary: $isBinary, JsonText: $json, the values come back as '
             'other ones:\n$got\n$want',
           );
         }
