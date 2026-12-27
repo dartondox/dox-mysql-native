@@ -64,6 +64,34 @@ void main() {
     );
   }
 
+  test('a link error of the ROLLBACK after a failed COMMIT', () async {
+    server.onCommand = (int command, Uint8List payload) =>
+        switch (String.fromCharCodes(payload, 1)) {
+          'COMMIT' => <List<int>>[error(1180, 'no commit')],
+          'ROLLBACK' => <List<int>>[
+            <int>[0xFF, 1053 & 0xFF, 1053 >> 8, ...'#08S01shutdown'.codeUnits],
+          ],
+          _ => <List<int>>[ok],
+        };
+    MysqlNativePool pool = open('pool_max=1');
+    int tx = await pool.begin().timeout(_soon);
+    await expectLater(
+      pool.commit(tx).timeout(_soon),
+      throwsA(
+        isA<MysqlException>().having(
+          (MysqlException e) => e.code,
+          'code',
+          1180,
+        ),
+      ),
+    );
+    // after the answer to the ROLLBACK: a request before it is sent behind it
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await pool.query('SELECT 1').timeout(_soon);
+    expect(server.commands, contains('\x03ROLLBACK'));
+    expect(server.clients, hasLength(2));
+  });
+
   test('a column name over 65535 bytes', () async {
     String name = 'a' * 70000;
     server.onCommand = (int command, Uint8List payload) => <List<int>>[

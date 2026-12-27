@@ -684,13 +684,14 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
   }
 
   void _failed(MysqlRequest request, Uint8List b, int start, int stop) {
-    request.error ??= _errorOf(b, start, stop);
+    MysqlException error = _errorOf(b, start, stop);
+    request.error ??= error;
     _done(request);
   }
 
-  /// SQL state 08S01: the server closes the connection after this error, eg. a
-  /// packet over `max_allowed_packet`. The close can come later than the next
-  /// request, so nobody else gets this connection.
+  /// SQL state 08S01: the server can close the connection after this error, eg.
+  /// a packet over `max_allowed_packet`. The close can come later than the next
+  /// request, so the pool gives this connection to nobody else.
   MysqlException _errorOf(Uint8List b, int start, int stop) {
     MysqlException error = errorOf(b, start, stop);
     if (error.sqlState == '08S01') retire();
@@ -744,6 +745,7 @@ final class MysqlConnection extends PoolConnection with PacketWriter {
       // command. So the next user gets another connection.
       // ponytail: COM_CHANGE_USER does it on an old server with no new login
       if (reply.isReset) retire();
+      _errorOf(b, start, stop);
     } else if (b[start] != 0x00) {
       throw badPacket();
     }
