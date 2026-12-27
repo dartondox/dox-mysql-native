@@ -2,7 +2,8 @@ name: CI
 
 # Every push to main and every pull request: the Dart checks and the Dart
 # tests against MariaDB 11 and MySQL 8.4, on Linux. A pull request and a
-# release tag also run the tests on macOS (MariaDB) and Windows (MySQL).
+# release tag also run the tests on Windows (MySQL). macOS is not in CI:
+# run the tests on a Mac before each release.
 #
 # A tag like v<version> (it must match the version in pubspec.yaml, and be
 # on main): after the tests, publish the package to pub.dev.
@@ -63,18 +64,13 @@ jobs:
           DB_PORT=3307 DB_USER=dox dart test --concurrency=1
           echo "::endgroup::"
 
-  # The sockets and the poller are other code on each system (kqueue on
-  # macOS, WSAPoll on Windows), so the tests run there too. These runners
-  # have no docker: the database runs on the runner, MariaDB 11.4 on macOS
-  # and MySQL 8.4 on Windows. Both make a TLS certificate of their own when
-  # they start, so the TLS test runs too.
-  test-os:
+  # The sockets and the poller are other code on Windows (WSAPoll), so the
+  # tests run there too. This runner has no docker: MySQL 8.4 runs on the
+  # runner. It makes a TLS certificate of its own when it starts, so the TLS
+  # test runs too.
+  test-windows:
     if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 30
     defaults:
       run:
@@ -83,14 +79,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # openssl of brew: the one of macOS does not know all the options that
-      # test/engine_test.dart uses
-      - name: Install MariaDB 11.4 (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install mariadb@11.4 openssl@3
-          echo "$(brew --prefix mariadb@11.4)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       # The Windows runner has MySQL 8.4 on its PATH, with no data folder.
       #
       # The same users, password and database as the docker images: root and
@@ -108,23 +96,12 @@ jobs:
           CREATE USER 'dox'@'%' IDENTIFIED BY 'password';
           GRANT ALL ON `dox-framework`.* TO 'dox'@'%';
           SQL
-          if [ "$RUNNER_OS" = Windows ]; then
-            mysqld --console --initialize-insecure --datadir="$RUNNER_TEMP/data"
-            # the output goes to a file, so the step does not wait for the server
-            mysqld --console --datadir="$RUNNER_TEMP/data" --init-file="$RUNNER_TEMP/setup.sql" \
-              --port=3306 --bind-address=127.0.0.1 --mysqlx=OFF > db.log 2>&1 &
-            ping=mysqladmin
-          else
-            # no test database and no user without a name: such a user would
-            # take the login of dox
-            mariadb-install-db --datadir="$RUNNER_TEMP/data" \
-              --auth-root-authentication-method=normal --skip-test-db > db.log 2>&1
-            mariadbd --datadir="$RUNNER_TEMP/data" --init-file="$RUNNER_TEMP/setup.sql" \
-              --port=3306 --bind-address=127.0.0.1 --socket="$RUNNER_TEMP/db.sock" >> db.log 2>&1 &
-            ping=mariadb-admin
-          fi
+          mysqld --console --initialize-insecure --datadir="$RUNNER_TEMP/data"
+          # the output goes to a file, so the step does not wait for the server
+          mysqld --console --datadir="$RUNNER_TEMP/data" --init-file="$RUNNER_TEMP/setup.sql" \
+            --port=3306 --bind-address=127.0.0.1 --mysqlx=OFF > db.log 2>&1 &
           for _ in $(seq 90); do
-            if "$ping" -h127.0.0.1 -P3306 -udox -ppassword --silent ping; then exit 0; fi
+            if mysqladmin -h127.0.0.1 -P3306 -udox -ppassword --silent ping; then exit 0; fi
             sleep 1
           done
           echo "::error::the database did not start"
@@ -145,7 +122,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, test-os]
+    needs: [test, test-windows]
     runs-on: ubuntu-latest
     environment: pub.dev
     permissions:

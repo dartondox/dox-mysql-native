@@ -170,7 +170,7 @@ An unknown option is an error.
 
 ## Fuzzing
 
-The code that reads bytes from the server has fuzz targets in `fuzz/`. One file is one target. CI runs each target when `lib/` or `fuzz/` changes.
+The code that reads bytes from the server has fuzz targets in `fuzz/`. One file is one target. CI runs each target for a pull request that changes `lib/` or `fuzz/`.
 
 - `replies`: a server on a loopback port sends changed bytes as the answers to the requests of a connection. The input has some requests: queries, queries with fast rows, prepared statements, streams, `execute` calls and transactions. Each request must end with a result or with a `MysqlException`. No other error is permitted. The bytes all at once and the bytes in small pieces must give the same result. The values of the rows go through the decoders.
 - `login`: the same server sends changed bytes from the first packet of a connection: the greeting, a switch of the login plugin, the two paths of `caching_sha2_password`, the RSA key, errors, and the name of the server. The checks are those of `replies`.
