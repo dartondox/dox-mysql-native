@@ -1,3 +1,7 @@
+## Unreleased
+
+- Fix: after the error `Got a packet bigger than 'max_allowed_packet' bytes`, the next request could fail with `the server closed the connection`. The server closes the connection after this error. Now the driver does not use that connection again. This is so for all errors with the SQL state `08S01`.
+
 ## 3.3.0-alpha.1
 
 - The engine is now Dart. Before, it was a Rust library. The sockets and the pool are those of the `dox_io` package. The API does not change.
