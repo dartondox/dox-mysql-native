@@ -1,6 +1,6 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dox_convert/dox_convert.dart';
 import 'package:dox_mysql_native/src/exceptions.dart';
 
 /// The most bytes in one packet. A payload of this size or more comes in

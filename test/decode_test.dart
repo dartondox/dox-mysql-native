@@ -107,6 +107,33 @@ void main() {
     }
   });
 
+  test('text and JSON on both sides of the length for dox_convert', () {
+    for (String unit in <String>['a', 'é', '高', '🎉', 'ab é高🎉', '\ufeff']) {
+      for (int n in <int>[1, 31, 32, 62, 63, 64, 65, 66, 5000]) {
+        String t = 'a' * n + unit;
+        for (String s in <String>[unit * n, t, t.substring(1)]) {
+          String doc = jsonEncode(<String, Object?>{
+            s: <Object?>[s, 1.5, <Object?>[]],
+          });
+          for (String text in <String>[s, doc]) {
+            Uint8List b = utf8.encode(text);
+            // the second one ends with a bad byte
+            for (Uint8List cell in <Uint8List>[
+              b,
+              Uint8List.fromList(b)..[b.length - 1] = 0xFF,
+              Uint8List.fromList(b)..[b.length ~/ 2] = 0xFF,
+            ]) {
+              String why = '$unit $n';
+              expect(debugText(cell), plainText(cell), reason: why);
+              expect(_shape(debugJson(cell)), _shape(plainJson(cell)));
+              expect(_shape(debugLongText(cell)), _shape(plainLongText(cell)));
+            }
+          }
+        }
+      }
+    }
+  });
+
   test('bad UTF-8 becomes U+FFFD', () {
     Uint8List b = Uint8List.fromList(<int>[0x61, 0xff, 0x62]);
     expect(debugText(b), 'a\ufffdb');

@@ -122,8 +122,8 @@ The login with `caching_sha2_password` without TLS uses the same library, to enc
 ## Build your program
 
 - `dart run` and `dart test` operate as usual.
-- For a release, use `dart build cli`. It writes the program into `build/cli/<system>/bundle/bin/` and the TLS library into `build/cli/<system>/bundle/lib/`. Keep the `bin` folder and the `lib` folder together.
-- `dart compile exe` and `dart compile aot-snapshot` do not build a program that uses this package. `dox_io` has a build hook, and Dart stops with this message: `'dart compile' does not support build hooks, use 'dart build' instead.`
+- For a release, use `dart build cli`. It writes the program into `build/cli/<system>/bundle/bin/` and the native libraries (TLS, text and JSON) into `build/cli/<system>/bundle/lib/`. Keep the `bin` folder and the `lib` folder together.
+- `dart compile exe` and `dart compile aot-snapshot` do not build a program that uses this package. `dox_io` and `dox_convert` have a build hook, and Dart stops with this message: `'dart compile' does not support build hooks, use 'dart build' instead.`
 
 ## Features
 

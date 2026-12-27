@@ -62,6 +62,25 @@ void main() {
     }
   });
 
+  test('text and JSON have the bytes of dart:convert', () {
+    List<int> value(Object v) {
+      List<int> tail = _tail(<Object?>[v]).sublist(4);
+      return tail.sublist(tail[0] < 251 ? 1 : (tail[0] == 0xFC ? 3 : 4));
+    }
+
+    for (String unit in <String>['a', 'é', '高', '🎉', 'ab é高🎉', '\uD800']) {
+      for (int n in <int>[1, 62, 63, 64, 65, 66, 5000]) {
+        for (String s in <String>[(unit * n).substring(0, n), 'a' * n + unit]) {
+          expect(value(s), utf8.encode(s), reason: '$unit $n');
+          Object doc = <String, Object?>{
+            s: <Object?>[s, 1.5, null, <Object?>[]],
+          };
+          expect(value(doc), utf8.encode(jsonEncode(doc)));
+        }
+      }
+    }
+  });
+
   test('a value that throws leaves the writer usable', () {
     ParamWriter w = ParamWriter();
     expect(
