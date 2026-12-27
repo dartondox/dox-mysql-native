@@ -71,7 +71,8 @@ for (MysqlNativeRow row in result.rows) {
 
 MariaDB keeps a `JSON` column as LONGTEXT. MariaDB 10.5.2 and newer mark the JSON columns of a result, and the driver decodes only those columns. A plain TEXT column always gives a `String`, also when its text is `[]` or `{"a":1}`.
 
-- The server marks columns of the type `JSON`, TEXT columns with a `JSON_VALID` check, and the results of most JSON functions.
+- The server marks columns of the type `JSON`, TEXT columns with a `JSON_VALID` check of their own, and the results of most JSON functions.
+- The mark comes from the `json_valid` check of the column. A `JSON` column that a MariaDB before 10.4.3 made has no such check, also after an upgrade of the server. A `JSON` column with a different `CHECK` has none too. They give a `String`. To add the check, use `ALTER TABLE t MODIFY c JSON`. Write the `NULL`, `DEFAULT` and `COMMENT` parts of the column again in that statement.
 - The server does not mark some expressions, for example `COALESCE(j, '{}')`, `JSON_UNQUOTE(...)` and `CAST(j AS CHAR)`. They give a `String`. Use `jsonDecode()` on it.
 - In a marked column, the driver decodes objects and arrays. Other JSON values, for example `5` or `"a"`, stay text. MySQL gives them decoded.
 - A marked VARCHAR stays text. An example is the result of `JSON_OBJECT('a', 1)`, which is short.

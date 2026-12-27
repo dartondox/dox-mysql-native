@@ -5,7 +5,8 @@ import 'package:dox_mysql_native/dox_mysql_native.dart';
 import 'package:test/test.dart';
 
 /// JSON columns, and TEXT columns with a text that looks like JSON: the same
-/// on MySQL and on MariaDB. Same env vars as pool_test.dart.
+/// on MySQL and on MariaDB 10.5.2 or newer (an older one sends no marks).
+/// Same env vars as pool_test.dart.
 void main() {
   String host = Platform.environment['DB_HOST'] ?? '127.0.0.1';
   int port = int.parse(Platform.environment['DB_PORT'] ?? '3306');

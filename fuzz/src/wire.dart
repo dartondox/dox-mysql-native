@@ -47,9 +47,11 @@ const String typesRow =
     'n: 2024-05-06 07:08:09.123456Z, o: 2024-05-06 07:08:09.000Z, '
     'p: -26:03:04.500';
 
-/// Another part of it, from a MariaDB that marks its JSON columns: `y` is a
-/// LONGTEXT, so it stays text.
-const String markedRow = 'x: abc, y: [1, {"a": true}], z: 255}';
+/// Another part of it, from a MariaDB that marks its JSON columns: `r` is a
+/// JSON column, `y` is a LONGTEXT, so it stays text.
+const String markedRow =
+    'r: {x: [1, 2.5, é], y: {z: null}}, s: [5], t: y, u: null, v: 16777215, '
+    'w: [97, 255], x: abc, y: [1, {"a": true}], z: 255}';
 
 /// The rows of the seeds with `stream_5_rows` in their names.
 const String streamRows =
