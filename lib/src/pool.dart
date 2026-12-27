@@ -33,8 +33,10 @@ export 'package:dox_mysql_native/src/rows.dart' hide RowList;
 ///
 /// Values come back typed: int, double (also DECIMAL), String, bool
 /// (TINYINT(1)), DateTime in UTC (DATE, DATETIME, TIMESTAMP), decoded JSON,
-/// Uint8List (BLOB, BINARY) and null. MariaDB keeps JSON in LONGTEXT, so
-/// there TEXT that is a JSON object or array comes back decoded.
+/// Uint8List (BLOB, BINARY) and null. MariaDB keeps JSON in LONGTEXT. From
+/// 10.5.2 it says which columns are JSON, and only their objects and arrays
+/// come back decoded. An older server does not say it: there each TEXT value
+/// that is a JSON object or array comes back decoded.
 ///
 /// Connections open when they are needed. Isolates that open the same
 /// settings share one pool. Or give [handle] to another isolate and use
@@ -462,7 +464,7 @@ void debugPoisonColumns(String sql, List<int> bytes, List<int> ends) {
     const <String>[],
     Uint8List(ends.length),
     Uint8List(ends.length),
-    false,
+    JsonText.never,
   );
 }
 

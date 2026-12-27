@@ -68,7 +68,7 @@ final class MysqlRelay extends MysqlStop {
     return <Object?>[
       columns?.head,
       columns?.ends ?? const <int>[],
-      columns?.maria ?? false,
+      columns?.jsonText ?? JsonText.never,
       rows,
     ];
   }

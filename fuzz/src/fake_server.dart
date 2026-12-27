@@ -21,6 +21,10 @@ class FakeServer {
   /// the greeting says that it is a MariaDB server
   bool maria = false;
 
+  /// The MariaDB server offers the extra field of the columns, so the driver
+  /// reads it in each one.
+  bool marks = false;
+
   /// More options for the URL of the pool. With `server_kill=false` the
   /// connection does not ask the server for its name after the login.
   String options = '&server_kill=false';
@@ -32,8 +36,9 @@ class FakeServer {
       ...(maria ? '11.4.2-MariaDB' : '8.4.0').codeUnits,
       ...<int>[0, 7, 0, 0, 0],
       ...'abcdefgh'.codeUnits,
-      ...<int>[0, 0xFF, 0xF7, 45, 2, 0, 0xFF, 0xFF, 21],
-      ...Uint8List(10),
+      // MariaDB has no LONG_PASSWORD: then its own bits are behind the filler
+      ...<int>[0, marks ? 0xFE : 0xFF, 0xF7, 45, 2, 0, 0xFF, 0xFF, 21],
+      ...<int>[0, 0, 0, 0, 0, 0, marks ? 8 : 0, 0, 0, 0],
       ...'ijklmnopqrst'.codeUnits,
       0,
       ...'mysql_native_password'.codeUnits,
