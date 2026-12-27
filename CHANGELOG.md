@@ -2,6 +2,15 @@
 
 - Faster: a text of 64 bytes or more, and JSON that is not simple, use the code of `dox_convert`. This applies to results and to parameters. Text in a result that is not ASCII uses it from 32 bytes. Shorter text uses the same code as before.
 - This package now depends on `dox_convert`.
+- Changed: on MariaDB 10.5.2 or newer, a plain TEXT column always gives a `String`, as on MySQL. This applies also to raw queries.
+  - Before, the driver decoded each TEXT value that was a JSON object or array. Thus a text like `[]` or `{"a":1}` gave a `List` or a `Map`. A model with a `String` field then failed.
+  - Now the driver decodes only the columns that the server marks as JSON: columns of the type `JSON`, and TEXT columns with a `JSON_VALID` check.
+  - The server also marks the result of most JSON functions, for example `JSON_EXTRACT` and `JSON_ARRAYAGG`. A `JSON` column in a view, a subquery or a `UNION` of JSON columns keeps its mark.
+  - These results are now text: `CAST(j AS CHAR)`, `CONCAT(j)`, `GROUP_CONCAT(j)`, `JSON_UNQUOTE`, `JSON_VALUE` and `JSON_KEYS`. `COALESCE(j, '{}')`, `IFNULL(j, '[]')` and a `UNION` of a JSON column with a TEXT column are also text.
+  - These results are also text now: user variables, `JSON` variables of a procedure, stored functions that return `JSON`, and `JSON` columns of `JSON_TABLE`.
+  - `CREATE TABLE ... AS SELECT` does not always keep the `JSON` type. If the new column is LONGTEXT with no check, it gives text.
+  - To get the old result, use `jsonDecode()` on the text, or change the column to the type `JSON`.
+  - An older MariaDB server, or a proxy that does not send the marks, gives the same results as before.
 
 ## 3.3.0-alpha.1
 

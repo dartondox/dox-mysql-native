@@ -100,8 +100,9 @@ void main() {
     MysqlNativePool pool = open();
     int handle = pool.handle;
     int tx = await pool.begin();
+    // also after a failure: else the DROP TABLE waits for it
+    addTearDown(() => pool.rollback(tx));
     check(await Isolate.run(() => _rowsOf(handle, all, tx)));
-    await pool.rollback(tx);
   });
 
   // What MariaDB 10.5, 11.4 and 11.8 mark as JSON, and MySQL gives as JSON.
