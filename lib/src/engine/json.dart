@@ -1,19 +1,27 @@
-import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:dox_convert/dox_convert.dart';
 
 /// The text and JSON values of a row, from the bytes of the server.
 abstract final class TextCell {
   /// UTF-8 text
   static String text(Uint8List b, int at, int end) {
+    if (end - at >= _long) return _utf8(b, at, end);
     // ASCII text skips the decoder object that each decode makes
     int i = at;
     while (i < end && b[i] < 0x80) {
       i++;
     }
     if (i == end) return String.fromCharCodes(b, at, end);
-    // a bad byte gives U+FFFD. A throw here would fail the whole result.
-    return utf8.decode(Uint8List.sublistView(b, at, end), allowMalformed: true);
+    return _utf8(b, at, end);
   }
+
+  /// From this length, dox_convert is faster than the loop of [text].
+  static const int _long = 64;
+
+  /// A bad byte gives U+FFFD. A throw here would fail the whole result.
+  static String _utf8(Uint8List b, int at, int end) =>
+      utf8.decode(Uint8List.sublistView(b, at, end), allowMalformed: true);
 
   /// Simple JSON goes through [_QuickJson]. [_QuickJson.no] for the rest,
   /// and for a big value: it gains little, and one that is not simple near
@@ -27,8 +35,19 @@ abstract final class TextCell {
   /// [maybeJson], so bad data from the server does not throw.
   static Object? json(Uint8List b, int at, int end) {
     Object? v = _quick(b, at, end);
-    return identical(v, _QuickJson.no) ? _orText(text(b, at, end)) : v;
+    if (!identical(v, _QuickJson.no)) return v;
+    try {
+      return _json.convert(Uint8List.sublistView(b, at, end));
+    } on FormatException {
+      return text(b, at, end);
+    }
   }
+
+  /// JSON from the bytes, with no text in between. A bad byte in a string
+  /// gives U+FFFD, like in [text].
+  static final Converter<List<int>, Object?> _json = const Utf8Decoder(
+    allowMalformed: true,
+  ).fuse(const JsonDecoder());
 
   /// MariaDB: text that is a JSON object or array is decoded
   static Object? maybeJson(Uint8List b, int at, int end) {

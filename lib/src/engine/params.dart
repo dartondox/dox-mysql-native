@@ -1,6 +1,7 @@
-import 'dart:convert';
+import 'dart:convert' as sdk show utf8;
 import 'dart:typed_data';
 
+import 'package:dox_convert/dox_convert.dart';
 import 'package:dox_io/pool.dart' show OutBuffer;
 import 'package:dox_mysql_native/src/engine/packets.dart';
 
@@ -186,10 +187,12 @@ final class ParamWriter extends OutBuffer with PacketWriter {
     bytes(b);
   }
 
-  /// UTF-8 with its length in front. ASCII is written at once.
+  /// UTF-8 with its length in front. Short ASCII is written at once. From 64
+  /// characters, dox_convert is faster, also with the copy.
   void _text(String s) {
     int start = len;
     int n = s.length;
+    if (n >= 64) return _bytes(utf8.encode(s));
     lenenc(n);
     ensure(n);
     Uint8List o = out;
@@ -198,7 +201,7 @@ final class ParamWriter extends OutBuffer with PacketWriter {
       int c = s.codeUnitAt(i);
       if (c >= 0x80) {
         len = start;
-        return _bytes(utf8.encode(s));
+        return _bytes(sdk.utf8.encode(s));
       }
       o[at + i] = c;
     }

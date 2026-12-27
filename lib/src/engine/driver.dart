@@ -1,7 +1,7 @@
-import 'dart:convert';
 import 'dart:io' show TlsException, stderr;
 import 'dart:typed_data';
 
+import 'package:dox_convert/dox_convert.dart';
 import 'package:dox_io/libc.dart' as c;
 import 'package:dox_io/pool.dart';
 import 'package:dox_io/tls.dart';
