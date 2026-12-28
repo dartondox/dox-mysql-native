@@ -27,7 +27,7 @@
 - Changed: while the isolate that opened a pool lives, a `close` in another isolate does not close the shared pool. Before, it gave back the open of the first isolate. After the first isolate ended, a `close` in another isolate closes the pool.
 - New dependency: `dox_io`. `code_assets`, `hooks` and `ffi` are not dependencies now.
 - New: fuzz targets in Dart for the code that reads bytes from the server (`fuzz/`). They replace the `cargo fuzz` targets. CI runs them when `lib/` or `fuzz/` changes.
-- A release has no libraries in the GitHub release now. CI runs the tests on Linux, macOS and Windows.
+- A release has no libraries in the GitHub release now. CI runs the tests on Linux and Windows.
 
 ## 3.2.5
 
