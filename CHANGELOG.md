@@ -1,4 +1,4 @@
-## 3.3.0-alpha.2
+## 3.3.0
 
 - Fix: after the error `Got a packet bigger than 'max_allowed_packet' bytes`, the next request could fail with `the server closed the connection`. The server closes the connection after this error. Now the pool does not give that connection to a new request. This applies to all errors with the SQL state `08S01`. A request that already waits on the same connection can still fail.
 - Faster: a text of 64 bytes or more, and JSON that is not simple, use the code of `dox_convert`. This applies to results and to parameters. Text in a result that is not ASCII uses it from 32 bytes. Shorter text uses the same code as before.
@@ -13,9 +13,6 @@
   - `CREATE TABLE ... AS SELECT` does not always keep the `JSON` type. If the new column is LONGTEXT with no check, it gives text.
   - To get the old result, use `jsonDecode()` on the text, or change the column to the type `JSON`.
   - An older MariaDB server, or a proxy that does not send the marks, gives the same results as before.
-
-## 3.3.0-alpha.1
-
 - The engine is now Dart. Before, it was a Rust library. The sockets and the pool are those of the `dox_io` package. The API does not change.
 - This package has no native library and no build hook. There is no download, and you do not need Rust. The user defines `lib_path` and `skip` of `dox_mysql_native` have no effect now. TLS uses the library of `dox_io`, which the build hook of `dox_io` gets.
 - As before, build a program with `dart build cli`. `dart compile exe` does not build it, because `dox_io` has a build hook.
@@ -30,7 +27,7 @@
 - Changed: while the isolate that opened a pool lives, a `close` in another isolate does not close the shared pool. Before, it gave back the open of the first isolate. After the first isolate ended, a `close` in another isolate closes the pool.
 - New dependency: `dox_io`. `code_assets`, `hooks` and `ffi` are not dependencies now.
 - New: fuzz targets in Dart for the code that reads bytes from the server (`fuzz/`). They replace the `cargo fuzz` targets. CI runs them when `lib/` or `fuzz/` changes.
-- A release has no libraries in the GitHub release now. CI runs the tests on Linux, macOS and Windows.
+- A release has no libraries in the GitHub release now. CI runs the tests on Linux and Windows.
 
 ## 3.2.5
 

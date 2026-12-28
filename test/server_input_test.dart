@@ -34,35 +34,29 @@ void main() {
   // the next request must not depend on when the close comes.
   for (bool prepare in <bool>[false, true]) {
     String what = prepare ? 'a prepare' : 'a query';
-    test(
-      '$what with a link error: the next one is on a new connection',
-      () async {
-        server.onCommand = (int command, Uint8List payload) =>
-            String.fromCharCodes(payload, 1).startsWith('BIG')
-            ? <List<int>>[
-                <int>[
-                  0xFF,
-                  1153 & 0xFF,
-                  1153 >> 8,
-                  ...'#08S01too big'.codeUnits,
-                ],
-              ]
-            : <List<int>>[ok];
-        MysqlNativePool pool = open('pool_max=1');
-        await expectLater(
-          pool
-              .query('BIG', parameters: prepare ? <Object?>[1] : null)
-              .timeout(_soon),
-          throwsA(
-            isA<MysqlException>()
-                .having((MysqlException e) => e.code, 'code', 1153)
-                .having((MysqlException e) => e.sqlState, 'sqlState', '08S01'),
-          ),
-        );
-        await pool.query('SELECT 1').timeout(_soon);
-        expect(server.clients, hasLength(2));
-      },
-    );
+    test('$what with a link error: the next one is on a new connection', () async {
+      server.onCommand = (int command, Uint8List payload) =>
+          String.fromCharCodes(payload, 1).startsWith('BIG')
+          ? <List<int>>[
+              <int>[0xFF, 1153 & 0xFF, 1153 >> 8, ...'#08S01too big'.codeUnits],
+            ]
+          : <List<int>>[ok];
+      // On macOS the fake server does not see the end of the client, so a KILL
+      // would come on a third connection.
+      MysqlNativePool pool = open('pool_max=1&server_kill=false');
+      await expectLater(
+        pool
+            .query('BIG', parameters: prepare ? <Object?>[1] : null)
+            .timeout(_soon),
+        throwsA(
+          isA<MysqlException>()
+              .having((MysqlException e) => e.code, 'code', 1153)
+              .having((MysqlException e) => e.sqlState, 'sqlState', '08S01'),
+        ),
+      );
+      await pool.query('SELECT 1').timeout(_soon);
+      expect(server.clients, hasLength(2));
+    });
   }
 
   test('a link error of the ROLLBACK after a failed COMMIT', () async {
