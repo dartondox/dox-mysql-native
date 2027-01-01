@@ -16,3 +16,10 @@ dev_dependencies:
   covfuzz: 0.1.1
   lints: ^6.1.0
   test: ^1.33.0
+
+dependency_overrides:
+  dox_io:
+    git:
+      url: https://github.com/dartondox/dox.git
+      ref: 32337fd0
+      path: packages/dox-io
